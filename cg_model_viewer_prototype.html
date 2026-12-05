@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CG Final Project Prototype · 模型轻量化查看器</title>
+  <style>
+    :root {
+      --bg: #101418;
+      --panel: #1b222a;
+      --panel-2: #232c36;
+      --text: #e8edf2;
+      --muted: #9aa7b3;
+      --accent: #4ea1ff;
+      --border: #33404d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      grid-template-columns: 300px 1fr;
+      height: 100vh;
+    }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 18px 16px;
+      overflow-y: auto;
+    }
+    h1 { font-size: 18px; margin: 0 0 6px; }
+    .sub { color: var(--muted); font-size: 12px; line-height: 1.6; margin-bottom: 18px; }
+    section { margin-bottom: 20px; }
+    h2 { font-size: 13px; color: var(--accent); margin: 0 0 10px; letter-spacing: .5px; }
+    .row { display: flex; align-items: center; justify-content: space-between; margin: 10px 0; gap: 10px; }
+    label { font-size: 13px; color: var(--muted); }
+    input[type="range"] { flex: 1; }
+    select, button, input[type="file"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 13px;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    .stats {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.9;
+    }
+    .stats b { color: var(--accent); font-weight: 600; }
+    .note {
+      margin-top: 14px;
+      padding: 10px;
+      border-left: 3px solid var(--accent);
+      background: rgba(78,161,255,.08);
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.7;
+    }
+    main { position: relative; }
+    #canvas { display: block; width: 100%; height: 100%; }
+    .badge {
+      position: absolute;
+      left: 16px;
+      bottom: 14px;
+      color: var(--muted);
+      font-size: 12px;
+      background: rgba(16,20,24,.7);
+      padding: 6px 10px;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <h1>模型轻量化查看器</h1>
+    <div class="sub">2.5 档原型：现有几何/着色算法的新应用起步版。后续可在此基础上接入 QEM 网格简化、误差对比与模型导出。</div>
+
+    <section>
+      <h2>模型</h2>
+      <div class="row">
+        <label for="sampleSelect">示例模型</label>
+        <select id="sampleSelect">
+          <option value="teapot">茶壶（内置示例）</option>
+          <option value="bunny">兔子（在线示例）</option>
+          <option value="sphere">球体</option>
+        </select>
+      </div>
+      <div class="row">
+        <label>上传 OBJ</label>
+        <input type="file" id="objFile" accept=".obj" />
+      </div>
+    </section>
+
+    <section>
+      <h2>材质与光照</h2>
+      <div class="row">
+        <label for="materialSelect">着色方式</label>
+        <select id="materialSelect">
+          <option value="phong">Blinn-Phong</option>
+          <option value="normal">法线着色</option>
+          <option value="wire">线框</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="lightIntensity">光照强度</label>
+        <input type="range" id="lightIntensity" min="0" max="3" step="0.1" value="1.2" />
+      </div>
+      <div class="row">
+        <label for="roughness">粗糙度</label>
+        <input type="range" id="roughness" min="0" max="1" step="0.05" value="0.45" />
+      </div>
+      <div class="row">
+        <label for="autoRotate">自动旋转</label>
+        <input type="checkbox" id="autoRotate" checked />
+      </div>
+    </section>
+
+    <section>
+      <h2>网格简化（待接入）</h2>
+      <div class="row">
+        <label for="simplifyRatio">保留面数比例</label>
+        <input type="range" id="simplifyRatio" min="0.1" max="1" step="0.1" value="1" disabled />
+      </div>
+      <div class="note">
+        当前为原型骨架。下一步在 <b>applySimplification()</b> 中接入 QEM 二次误差度量边折叠算法，并记录简化前后顶点数、面数、体积/误差变化。
+      </div>
+    </section>
+
+    <section>
+      <h2>当前模型统计</h2>
+      <div class="stats" id="stats">
+        顶点：<b id="statVerts">-</b><br />
+        三角面：<b id="statFaces">-</b><br />
+        材质：<b id="statMaterial">-</b><br />
+        帧率：<b id="statFps">-</b>
+      </div>
+    </section>
+
+    <section>
+      <button id="resetView">重置视角</button>
+    </section>
+  </aside>
+
+  <main>
+    <canvas id="canvas"></canvas>
+    <div class="badge">鼠标左键旋转 · 滚轮缩放 · 右键平移</div>
+  </main>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://fastly.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://fastly.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
+    import { TeapotGeometry } from "three/addons/geometries/TeapotGeometry.js";
+
+    const canvas = document.getElementById("canvas");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x101418);
+
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+    camera.position.set(3, 2, 5);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.35);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(4, 6, 5);
+    scene.add(ambient, dirLight);
+
+    let mesh = null;
+    let currentGeometry = null;
+
+    const els = {
+      sample: document.getElementById("sampleSelect"),
+      objFile: document.getElementById("objFile"),
+      material: document.getElementById("materialSelect"),
+      light: document.getElementById("lightIntensity"),
+      roughness: document.getElementById("roughness"),
+      autoRotate: document.getElementById("autoRotate"),
+      simplify: document.getElementById("simplifyRatio"),
+      reset: document.getElementById("resetView"),
+      verts: document.getElementById("statVerts"),
+      faces: document.getElementById("statFaces"),
+      mat: document.getElementById("statMaterial"),
+      fps: document.getElementById("statFps"),
+    };
+
+    function makeMaterial(kind) {
+      if (kind === "normal") {
+        return new THREE.MeshNormalMaterial({ side: THREE.DoubleSide });
+      }
+      if (kind === "wire") {
+        return new THREE.MeshBasicMaterial({ wireframe: true, color: 0x4ea1ff });
+      }
+      return new THREE.MeshPhongMaterial({
+        color: 0x8fb8e8,
+        shininess: 90,
+        side: THREE.DoubleSide,
+      });
+    }
+
+    function setGeometry(geometry) {
+      if (mesh) {
+        scene.remove(mesh);
+        mesh.geometry.dispose();
+        mesh.material.dispose();
+      }
+      currentGeometry = geometry;
+      geometry.computeVertexNormals();
+      mesh = new THREE.Mesh(geometry, makeMaterial(els.material.value));
+      scene.add(mesh);
+      updateStats();
+    }
+
+    function loadSample(name) {
+      if (name === "sphere") {
+        setGeometry(new THREE.SphereGeometry(1.4, 48, 32));
+        return;
+      }
+      if (name === "teapot") {
+        setGeometry(new TeapotGeometry(1.2, 12));
+        return;
+      }
+      if (name === "bunny") {
+        const loader = new OBJLoader();
+        loader.load(
+          "https://fastly.jsdelivr.net/gh/mrdoob/three.js@r160/examples/models/obj/stanford/bunny.obj",
+          (obj) => {
+            const geo = obj.children[0].geometry;
+            geo.center();
+            geo.scale(3, 3, 3);
+            setGeometry(geo);
+          },
+          undefined,
+          () => {
+            // 在线模型加载失败时退回球体，保证原型可运行
+            setGeometry(new THREE.SphereGeometry(1.4, 48, 32));
+          }
+        );
+      }
+    }
+
+    function updateStats() {
+      if (!currentGeometry) return;
+      const pos = currentGeometry.attributes.position;
+      const verts = pos ? pos.count : 0;
+      const faces = currentGeometry.index ? currentGeometry.index.count / 3 : verts / 3;
+      els.verts.textContent = verts.toLocaleString();
+      els.faces.textContent = Math.round(faces).toLocaleString();
+      els.mat.textContent = els.material.selectedOptions[0].text;
+    }
+
+    function applySimplification(ratio) {
+      // TODO 2.5 扩展点：在此实现 QEM 二次误差度量边折叠。
+      // 输入 currentGeometry 与 ratio，输出简化后的新 BufferGeometry，再调用 setGeometry。
+      // 报告中记录：原始/简化后顶点数、面数、视觉误差、单帧耗时。
+      console.log("simplification ratio:", ratio);
+    }
+
+    els.sample.addEventListener("change", (e) => loadSample(e.target.value));
+
+    els.objFile.addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const loader = new OBJLoader();
+        const obj = loader.parse(reader.result);
+        const geo = obj.children[0].geometry;
+        geo.center();
+        setGeometry(geo);
+      };
+      reader.readAsText(file);
+    });
+
+    els.material.addEventListener("change", () => {
+      if (!mesh) return;
+      mesh.material.dispose();
+      mesh.material = makeMaterial(els.material.value);
+      updateStats();
+    });
+
+    els.light.addEventListener("input", (e) => {
+      dirLight.intensity = Number(e.target.value);
+    });
+
+    els.roughness.addEventListener("input", (e) => {
+      if (mesh && mesh.material.isMeshPhongMaterial) {
+        mesh.material.shininess = (1 - Number(e.target.value)) * 120;
+      }
+    });
+
+    els.simplify.addEventListener("input", (e) => applySimplification(Number(e.target.value)));
+
+    els.reset.addEventListener("click", () => {
+      camera.position.set(3, 2, 5);
+      controls.target.set(0, 0, 0);
+      controls.update();
+    });
+
+    function resize() {
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    let last = performance.now();
+    let frames = 0;
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = (now - last) / 1000;
+      last = now;
+      frames++;
+      if (dt >= 0.5) {
+        els.fps.textContent = Math.round(frames / dt);
+        frames = 0;
+      }
+      if (els.autoRotate.checked && mesh) mesh.rotation.y += 0.006;
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    loadSample("teapot");
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>
