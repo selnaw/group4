@@ -29,6 +29,10 @@
     .note{margin-top:10px;padding:9px;border-left:3px solid var(--accent);background:#f0f5fe;color:var(--muted);font-size:11.5px;line-height:1.7}
     main{position:relative;overflow:hidden}
     #canvas{display:block;width:100%;height:100%}
+    .compare-labels{position:absolute;inset:0;grid-template-columns:1fr 1fr;pointer-events:none}
+    .compare-labels:not([hidden]){display:grid}
+    .compare-labels span{padding:12px 14px;color:var(--muted);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .compare-labels span+span{border-left:1px solid var(--border)}
     .hint{position:absolute;left:14px;bottom:12px;font-size:11.5px;color:var(--muted);background:rgba(244,242,237,.85);padding:5px 9px;border-radius:5px}
     #err{position:absolute;inset:0;display:none;place-items:center;text-align:center;padding:30px;background:rgba(244,242,237,.96);font-size:13px;line-height:2}
     #err code{background:#e8ebef;padding:2px 6px;border-radius:4px}
@@ -57,6 +61,7 @@
         <option value="outline">纯轮廓</option>
         <option value="uniform">统一特征边缘</option>
         <option value="emphasis" selected>强调选中零件</option>
+        <option value="compare">并排对照</option>
       </select>
     </div>
   </section>
@@ -115,6 +120,10 @@
 
 <main>
   <canvas id="canvas"></canvas>
+  <div class="compare-labels" id="compareLabels" hidden>
+    <span>统一特征边缘</span>
+    <span>强调选中零件</span>
+  </div>
   <div class="hint">左键旋转 · 滚轮缩放 · 右键平移 · 点击零件选中</div>
   <div id="err"></div>
 </main>
@@ -176,6 +185,12 @@ const gradientMap = (() => {
 })();
 
 const raycaster = new THREE.Raycaster();
+const view = {
+  paneWidth: 1,
+  rightStart: 0,
+  left: new THREE.Vector4(),
+  right: new THREE.Vector4()
+};
 const state = {
   model: "furniture",
   mode: "emphasis",
@@ -191,6 +206,7 @@ scene.add(root);
 const el = {
   model: document.getElementById("modelSel"),
   mode: document.getElementById("modeSel"),
+  compareLabels: document.getElementById("compareLabels"),
   list: document.getElementById("partList"),
   lowR: document.getElementById("lowR"),
   highR: document.getElementById("highR"),
@@ -301,9 +317,9 @@ function selectPart(name) {
   renderList();
 }
 
-function applyMode() {
-  const outlineOnly = state.mode === "outline";
-  const emphasize = state.mode === "emphasis" && state.selected !== null;
+function applyMode(mode = state.mode === "compare" ? "emphasis" : state.mode) {
+  const outlineOnly = mode === "outline";
+  const emphasize = mode === "emphasis" && state.selected !== null;
   state.parts.forEach((p) => {
     const dim = emphasize && p.name !== state.selected;
     const strength = dim ? "dim" : "full";
@@ -415,8 +431,12 @@ canvas.addEventListener("pointerup", (e) => {
   if (Math.hypot(dx, dy) > 6) return;
 
   const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return;
+  const pixelX = (e.clientX - rect.left) * canvas.width / rect.width;
+  const localX = view.rightStart && pixelX >= view.rightStart ? pixelX - view.rightStart : pixelX;
+  if (localX < 0 || localX >= view.paneWidth) return;
   const mouse = new THREE.Vector2(
-    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    (localX / view.paneWidth) * 2 - 1,
     -((e.clientY - rect.top) / rect.height) * 2 + 1
   );
   raycaster.setFromCamera(mouse, camera);
@@ -427,6 +447,7 @@ canvas.addEventListener("pointerup", (e) => {
 el.model.addEventListener("change", (e) => loadModel(e.target.value));
 el.mode.addEventListener("change", (e) => {
   state.mode = e.target.value;
+  updateViewLayout();
   applyMode();
 });
 
@@ -449,7 +470,7 @@ el.highR.addEventListener("input", (e) => {
 });
 
 el.shot.addEventListener("click", () => {
-  renderer.render(scene, camera);
+  renderScene();
   const url = renderer.domElement.toDataURL("image/png");
   const a = document.createElement("a");
   a.href = url;
@@ -458,16 +479,60 @@ el.shot.addEventListener("click", () => {
   a.click();
 });
 
-function resize() {
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  renderer.setSize(w, h, false);
+function updateViewLayout() {
+  const compare = state.mode === "compare" && canvas.width >= 2;
+  el.compareLabels.hidden = !compare;
+  view.paneWidth = compare ? Math.floor(canvas.width / 2) : canvas.width;
+  view.rightStart = compare ? canvas.width - view.paneWidth : 0;
+
+  const ratio = renderer.getPixelRatio();
+  const width = view.paneWidth / ratio;
+  const height = canvas.height / ratio;
+  // Three.js r160 floors scaled viewport coordinates. Use pixel centers to avoid rounding down.
+  const halfPixel = 0.5 / ratio;
+  view.left.set(0, 0, width + halfPixel, height + halfPixel);
+  view.right.copy(view.left);
+  view.right.x = view.rightStart / ratio + halfPixel;
   for (const style of Object.values(edgeStyles)) {
-    style.full.resolution.set(w, h);
-    style.dim.resolution.set(w, h);
+    style.full.resolution.set(width, height);
+    style.dim.resolution.set(width, height);
   }
-  camera.aspect = w / h;
+
+  camera.aspect = width / height;
+  // A narrow pane needs more vertical field of view to keep the assembly in frame.
+  camera.zoom = compare ? Math.min(1, camera.aspect) : 1;
   camera.updateProjectionMatrix();
+}
+
+function renderScene() {
+  renderer.setViewport(view.left);
+  if (!view.rightStart) {
+    renderer.render(scene, camera);
+    return;
+  }
+
+  renderer.setScissorTest(true);
+  renderer.setScissor(view.left);
+  applyMode("uniform");
+  renderer.render(scene, camera);
+
+  renderer.setViewport(view.right);
+  renderer.setScissor(view.right);
+  applyMode("emphasis");
+  renderer.render(scene, camera);
+
+  // An odd canvas leaves one center pixel between the equal-width panes.
+  const gap = view.rightStart - view.paneWidth;
+  if (gap > 0) {
+    renderer.setScissor(view.left.z, 0, (gap + 0.5) / renderer.getPixelRatio(), view.left.w);
+    renderer.clearColor();
+  }
+  renderer.setScissorTest(false);
+}
+
+function resize() {
+  renderer.setSize(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight), false);
+  updateViewLayout();
 }
 window.addEventListener("resize", resize);
 resize();
@@ -475,7 +540,7 @@ resize();
 function animate() {
   requestAnimationFrame(animate);
   controls.update();
-  renderer.render(scene, camera);
+  renderScene();
 }
 
 loadModel("desk_complex.glb");
