@@ -199,6 +199,8 @@ const state = {
   highAngle: 76,
   parts: []
 };
+let pendingFrame = null;
+let silhouettesDirty = true;
 
 const root = new THREE.Group();
 scene.add(root);
@@ -313,8 +315,13 @@ function renderList() {
 
 function selectPart(name) {
   state.selected = name;
-  applyMode();
+  refreshView();
   renderList();
+}
+
+function refreshView() {
+  if (!view.rightStart) applyMode();
+  requestRender();
 }
 
 function applyMode(mode = state.mode === "compare" ? "emphasis" : state.mode) {
@@ -343,7 +350,7 @@ function rebuildCreases(angle, line) {
   for (const part of state.parts) {
     setLinePositions(part[line], getCreasePositions(part.topology, angle));
   }
-  applyMode();
+  refreshView();
   updateStats();
 }
 
@@ -352,7 +359,11 @@ function updateSilhouettes() {
     updateSilhouetteLine(part.silhouette, part.topology, camera.position);
   }
 }
-controls.addEventListener("change", updateSilhouettes);
+function invalidateSilhouettes() {
+  silhouettesDirty = true;
+  requestRender();
+}
+controls.addEventListener("change", invalidateSilhouettes);
 
 function fitCamera() {
   const box = new THREE.Box3();
@@ -390,11 +401,11 @@ function onModelLoaded(obj) {
   });
 
   fitCamera();
-  updateSilhouettes();
+  invalidateSilhouettes();
+  state.selected ??= state.parts[0]?.name ?? null;
   renderList();
-  applyMode();
+  refreshView();
   updateStats();
-  if (state.parts.length && !state.selected) selectPart(state.parts[0].name);
 }
 
 function showLoadError() {
@@ -408,6 +419,7 @@ function showLoadError() {
 function loadModel(name) {
   state.model = name;
   clearScene();
+  requestRender();
   el.err.style.display = "none";
   const url = "models/" + name;
 
@@ -448,12 +460,12 @@ el.model.addEventListener("change", (e) => loadModel(e.target.value));
 el.mode.addEventListener("change", (e) => {
   state.mode = e.target.value;
   updateViewLayout();
-  applyMode();
+  refreshView();
 });
 
 el.edgeSettings.addEventListener("change", (e) => {
   updateEdgeSetting(e.target);
-  applyMode();
+  refreshView();
 });
 
 el.lowR.addEventListener("input", (e) => {
@@ -505,6 +517,10 @@ function updateViewLayout() {
 }
 
 function renderScene() {
+  if (silhouettesDirty && edgeStyles.silhouette.visible) {
+    updateSilhouettes();
+    silhouettesDirty = false;
+  }
   renderer.setViewport(view.left);
   if (!view.rightStart) {
     renderer.render(scene, camera);
@@ -533,18 +549,24 @@ function renderScene() {
 function resize() {
   renderer.setSize(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight), false);
   updateViewLayout();
+  refreshView();
 }
 window.addEventListener("resize", resize);
 resize();
 
+function requestRender() {
+  if (pendingFrame === null) pendingFrame = requestAnimationFrame(animate);
+}
+
 function animate() {
-  requestAnimationFrame(animate);
-  controls.update();
+  // Keep updating while OrbitControls is still applying damping after a drag.
+  const moving = controls.update();
   renderScene();
+  pendingFrame = null;
+  if (moving) requestRender();
 }
 
 loadModel("desk_complex.glb");
-animate();
 </script>
 </body>
 </html>
