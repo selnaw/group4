@@ -16,6 +16,9 @@
     .row{display:flex;align-items:center;justify-content:space-between;margin:9px 0;gap:9px}
     label{font-size:12.5px;color:var(--muted)}
     input[type=range]{flex:1}
+    .edge-settings{display:grid;grid-template-columns:minmax(85px,1fr) 65px 70px;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+    .edge-settings label{display:flex;align-items:center;gap:4px}
+    .edge-settings input[type=number]{min-width:0;width:100%;padding:4px;border:1px solid var(--border);border-radius:4px}
     select,button{background:#f7f8fa;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12.5px;cursor:pointer}
     button:hover{border-color:var(--accent)}
     #partList{display:flex;flex-direction:column;gap:5px}
@@ -59,6 +62,22 @@
   </section>
 
   <section>
+    <h2>边缘类型</h2>
+    <div class="edge-settings" id="edgeSettings">
+      <span>显示</span><span>线宽 (px)</span><span>不透明度</span>
+      <label><input type="checkbox" data-edge="silhouette" data-setting="visible" checked />外轮廓</label>
+      <input type="number" aria-label="外轮廓线宽" data-edge="silhouette" data-setting="width" min="0.5" max="8" step="0.5" value="2" />
+      <input type="number" aria-label="外轮廓不透明度" data-edge="silhouette" data-setting="opacity" min="0" max="1" step="0.05" value="1" />
+      <label><input type="checkbox" data-edge="crease" data-setting="visible" checked />折痕</label>
+      <input type="number" aria-label="折痕线宽" data-edge="crease" data-setting="width" min="0.5" max="8" step="0.5" value="1" />
+      <input type="number" aria-label="折痕不透明度" data-edge="crease" data-setting="opacity" min="0" max="1" step="0.05" value="1" />
+      <label><input type="checkbox" data-edge="boundary" data-setting="visible" checked />边界</label>
+      <input type="number" aria-label="边界线宽" data-edge="boundary" data-setting="width" min="0.5" max="8" step="0.5" value="1" />
+      <input type="number" aria-label="边界不透明度" data-edge="boundary" data-setting="opacity" min="0" max="1" step="0.05" value="1" />
+    </div>
+  </section>
+
+  <section>
     <h2>零件列表</h2>
     <div id="partList"></div>
     <div class="note">点击零件或直接在模型上点选。选中零件使用低阈值边缘，周围零件改用高阈值并降低不透明度。</div>
@@ -84,7 +103,8 @@
       零件数：<b id="statParts">-</b><br />
       三角面：<b id="statFaces">-</b><br />
       低阈值边段：<b id="statLow">-</b><br />
-      高阈值边段：<b id="statHigh">-</b>
+      高阈值边段：<b id="statHigh">-</b><br />
+      其中边界边段：<b id="statBoundary">-</b>
     </div>
   </section>
 
@@ -113,6 +133,15 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { buildEdgeTopology, getCreasePositions } from "./core/edgeClassify.js";
+import {
+  createLine, createLineStyle, createSilhouetteLine, setLinePositions, updateSilhouetteLine
+} from "./core/edgeLines.js";
+
+const CONFIG = {
+  lineColor: 0x151a20,
+  neighborOpacity: 0.32
+};
 
 const canvas = document.getElementById("canvas");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
@@ -171,22 +200,43 @@ const el = {
   statFaces: document.getElementById("statFaces"),
   statLow: document.getElementById("statLow"),
   statHigh: document.getElementById("statHigh"),
+  statBoundary: document.getElementById("statBoundary"),
+  edgeSettings: document.getElementById("edgeSettings"),
   shot: document.getElementById("shot"),
   err: document.getElementById("err")
 };
 
-function lineMat(opacity) {
-  return new THREE.LineBasicMaterial({ color: 0x151a20, transparent: true, opacity });
+const edgeStyles = {};
+for (const type of ["silhouette", "crease", "boundary"]) {
+  edgeStyles[type] = {
+    full: createLineStyle(CONFIG.lineColor),
+    dim: createLineStyle(CONFIG.lineColor)
+  };
 }
 
+function updateEdgeSetting(input) {
+  const style = edgeStyles[input.dataset.edge];
+  const setting = input.dataset.setting;
+  if (setting === "visible") {
+    style.visible = input.checked;
+    return;
+  }
+  const property = setting === "width" ? "linewidth" : "opacity";
+  const value = Number.isFinite(input.valueAsNumber)
+    ? THREE.MathUtils.clamp(input.valueAsNumber, Number(input.min), Number(input.max))
+    : style.full[property];
+  input.value = value;
+  style.full[property] = value;
+  style.dim[property] = setting === "opacity" ? value * CONFIG.neighborOpacity : value;
+}
+el.edgeSettings.querySelectorAll("input").forEach(updateEdgeSetting);
+
 function clearScene() {
-  state.parts.forEach((p) => {
-    p.group.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.material) o.material.dispose();
-    });
-    root.remove(p.group);
-  });
+  for (const part of state.parts) {
+    for (const object of part.group.children) object.geometry.dispose();
+    part.toon.material.dispose();
+    root.remove(part.group);
+  }
   state.parts = [];
   state.selected = null;
   el.list.innerHTML = "";
@@ -197,35 +247,41 @@ function buildPart(name, geo, idx) {
   group.name = name;
 
   const baseColor = new THREE.Color().setHSL((0.55 + idx * 0.08) % 1, 0.35, 0.62);
-  const toonMat = new THREE.MeshToonMaterial({ color: baseColor.clone(), gradientMap });
+  const toonMat = new THREE.MeshToonMaterial({
+    color: baseColor.clone(),
+    gradientMap,
+    side: THREE.DoubleSide,
+    depthWrite: true
+  });
   const toon = new THREE.Mesh(geo, toonMat);
   toon.name = name;
 
-  const outlineMat = new THREE.MeshBasicMaterial({ color: 0x151a20, side: THREE.BackSide });
-  const outline = new THREE.Mesh(geo, outlineMat);
-  outline.scale.setScalar(1.015);
+  const topology = buildEdgeTopology(geo);
+  const lowLine = createLine(getCreasePositions(topology, state.lowAngle), edgeStyles.crease.full);
+  const highLine = createLine(getCreasePositions(topology, state.highAngle), edgeStyles.crease.dim);
+  const boundary = createLine(topology.boundary, edgeStyles.boundary.full);
+  const silhouette = createSilhouetteLine(topology, edgeStyles.silhouette.full);
 
-  const lowLine = new THREE.LineSegments(new THREE.EdgesGeometry(geo, state.lowAngle), lineMat(1.0));
-  const highLine = new THREE.LineSegments(new THREE.EdgesGeometry(geo, state.highAngle), lineMat(0.3));
-
-  group.add(toon, outline, lowLine, highLine);
+  group.add(toon, silhouette, boundary, lowLine, highLine);
   root.add(group);
 
-  state.parts.push({ name, geo, group, toon, outline, lowLine, highLine, baseColor });
+  state.parts.push({ name, geo, group, toon, silhouette, boundary, lowLine, highLine, baseColor, topology });
 }
 
 function updateStats() {
-  let faces = 0, low = 0, high = 0;
+  let faces = 0, low = 0, high = 0, boundary = 0;
   state.parts.forEach((p) => {
     const g = p.geo;
     faces += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
-    low += p.lowLine.geometry.attributes.position.count / 2;
-    high += p.highLine.geometry.attributes.position.count / 2;
+    low += p.lowLine.geometry.instanceCount;
+    high += p.highLine.geometry.instanceCount;
+    boundary += p.boundary.geometry.instanceCount;
   });
   el.statParts.textContent = state.parts.length;
   el.statFaces.textContent = Math.round(faces).toLocaleString();
-  el.statLow.textContent = Math.round(low).toLocaleString();
-  el.statHigh.textContent = Math.round(high).toLocaleString();
+  el.statLow.textContent = (low + boundary).toLocaleString();
+  el.statHigh.textContent = (high + boundary).toLocaleString();
+  el.statBoundary.textContent = boundary.toLocaleString();
 }
 
 function renderList() {
@@ -246,50 +302,45 @@ function selectPart(name) {
 }
 
 function applyMode() {
-  const mode = state.mode;
+  const outlineOnly = state.mode === "outline";
+  const emphasize = state.mode === "emphasis" && state.selected !== null;
   state.parts.forEach((p) => {
-    const on = p.name === state.selected;
-    p.outline.visible = true;
-    p.toon.visible = true;
+    const dim = emphasize && p.name !== state.selected;
+    const strength = dim ? "dim" : "full";
     p.toon.material.color.copy(p.baseColor);
-
-    if (mode === "outline") {
+    if (outlineOnly) {
       p.toon.material.color.set(0xfaf8f3);
-      p.lowLine.visible = false;
-      p.highLine.visible = false;
-    } else if (mode === "uniform") {
-      p.lowLine.visible = true;
-      p.lowLine.material.opacity = 1.0;
-      p.highLine.visible = false;
-    } else {
-      if (on) {
-        p.toon.material.color.offsetHSL(0, 0.06, 0.1);
-        p.lowLine.visible = true;
-        p.lowLine.material.opacity = 1.0;
-        p.highLine.visible = false;
-      } else {
-        p.toon.material.color.offsetHSL(0, -0.28, 0.24);
-        p.lowLine.visible = false;
-        p.highLine.visible = true;
-        p.highLine.material.opacity = 0.32;
-      }
+    } else if (emphasize) {
+      p.toon.material.color.offsetHSL(0, dim ? -0.28 : 0.06, dim ? 0.24 : 0.1);
     }
+    p.silhouette.visible = edgeStyles.silhouette.visible;
+    p.silhouette.material = edgeStyles.silhouette[strength];
+    p.boundary.visible = !outlineOnly && edgeStyles.boundary.visible && p.boundary.geometry.instanceCount > 0;
+    p.boundary.material = edgeStyles.boundary[strength];
+    const showCreases = !outlineOnly && edgeStyles.crease.visible;
+    p.lowLine.visible = showCreases && !dim && p.lowLine.geometry.instanceCount > 0;
+    p.highLine.visible = showCreases && dim && p.highLine.geometry.instanceCount > 0;
   });
 }
 
-function rebuildEdges() {
-  state.parts.forEach((p) => {
-    p.lowLine.geometry.dispose();
-    p.lowLine.geometry = new THREE.EdgesGeometry(p.geo, state.lowAngle);
-    p.highLine.geometry.dispose();
-    p.highLine.geometry = new THREE.EdgesGeometry(p.geo, state.highAngle);
-  });
+function rebuildCreases(angle, line) {
+  for (const part of state.parts) {
+    setLinePositions(part[line], getCreasePositions(part.topology, angle));
+  }
   applyMode();
   updateStats();
 }
 
+function updateSilhouettes() {
+  for (const part of state.parts) {
+    updateSilhouetteLine(part.silhouette, part.topology, camera.position);
+  }
+}
+controls.addEventListener("change", updateSilhouettes);
+
 function fitCamera() {
-  const box = new THREE.Box3().setFromObject(root);
+  const box = new THREE.Box3();
+  for (const part of state.parts) box.union(part.geo.boundingBox);
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
@@ -323,6 +374,7 @@ function onModelLoaded(obj) {
   });
 
   fitCamera();
+  updateSilhouettes();
   renderList();
   applyMode();
   updateStats();
@@ -378,15 +430,22 @@ el.mode.addEventListener("change", (e) => {
   applyMode();
 });
 
+el.edgeSettings.addEventListener("change", (e) => {
+  updateEdgeSetting(e.target);
+  applyMode();
+});
+
 el.lowR.addEventListener("input", (e) => {
-  state.lowAngle = Number(e.target.value);
+  state.lowAngle = Math.min(Number(e.target.value), state.highAngle - 1);
+  el.lowR.value = state.lowAngle;
   el.lowV.textContent = state.lowAngle + "\u00b0";
-  rebuildEdges();
+  rebuildCreases(state.lowAngle, "lowLine");
 });
 el.highR.addEventListener("input", (e) => {
-  state.highAngle = Number(e.target.value);
+  state.highAngle = Math.max(Number(e.target.value), state.lowAngle + 1);
+  el.highR.value = state.highAngle;
   el.highV.textContent = state.highAngle + "\u00b0";
-  rebuildEdges();
+  rebuildCreases(state.highAngle, "highLine");
 });
 
 el.shot.addEventListener("click", () => {
@@ -403,6 +462,10 @@ function resize() {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   renderer.setSize(w, h, false);
+  for (const style of Object.values(edgeStyles)) {
+    style.full.resolution.set(w, h);
+    style.dim.resolution.set(w, h);
+  }
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
