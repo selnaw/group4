@@ -3,3 +3,8 @@ __pycache__/
 *.zip
 _tmp_*
 ~$*
+
+# 批量出图中可重生成的中间产物（一条命令可由 render_batch.py 重新生成）
+experiments/masks/
+experiments/linemaps/
+experiments/stats/

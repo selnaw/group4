@@ -423,11 +423,14 @@ function loadModel(name) {
   el.err.style.display = "none";
   const url = "models/" + name;
 
-  if (name.endsWith(".glb") || name.endsWith(".gltf")) {
-    new GLTFLoader().load(url, (gltf) => onModelLoaded(gltf.scene), undefined, showLoadError);
-  } else {
-    new OBJLoader().load(url, onModelLoaded, undefined, showLoadError);
-  }
+  return new Promise((resolve, reject) => {
+    const fail = (err) => { showLoadError(); reject(err); };
+    if (name.endsWith(".glb") || name.endsWith(".gltf")) {
+      new GLTFLoader().load(url, (gltf) => { onModelLoaded(gltf.scene); resolve(); }, undefined, fail);
+    } else {
+      new OBJLoader().load(url, (obj) => { onModelLoaded(obj); resolve(); }, undefined, fail);
+    }
+  });
 }
 
 // 点击拾取零件，拖动超过 6 像素视为旋转操作
@@ -567,6 +570,112 @@ function animate() {
 }
 
 loadModel("desk_complex.glb");
+
+// ---- 批量出图接口（D 模块 T16/T17 使用，C 复查）----
+// 供 Playwright 按 experiments/参数表.csv 逐行驱动查看器，返回 { dataUrl, stats }。
+// 不参与页面交互，只在 window.__batch 上暴露，避免污染其它代码。
+const MODEL_FILES = {
+  desk: "desk_complex.glb",
+  appliance: "appliance_complex.glb",
+  mechanical: "mechanical_complex.glb",
+  furniture: "furniture.obj"
+};
+
+function getPartStats() {
+  // 返回每个零件在「当前相机 + 当前阈值」下的原始边段数，供指标脚本复算。
+  return state.parts.map((p) => ({
+    name: p.name,
+    triangles: p.geo.index ? Math.round(p.geo.index.count / 3) : Math.round(p.geo.attributes.position.count / 3),
+    lowCrease: p.lowLine.geometry.instanceCount,
+    highCrease: p.highLine.geometry.instanceCount,
+    boundary: p.boundary.geometry.instanceCount,
+    silhouette: p.silhouette.geometry.instanceCount
+  }));
+}
+
+window.__batch = {
+  async render(params) {
+    const file = MODEL_FILES[params.model] || params.model + ".glb";
+    if (state.model !== file) await loadModel(file);
+    resize();
+
+    state.lowAngle = params.lowAngle;
+    state.highAngle = params.highAngle;
+    rebuildCreases(state.lowAngle, "lowLine");
+    rebuildCreases(state.highAngle, "highLine");
+
+    state.selected = params.selectedPart || null;
+    if (state.selected && !state.parts.some((p) => p.name === state.selected)) state.selected = null;
+    renderList();
+
+    state.mode = params.mode;
+    updateViewLayout();
+
+    camera.position.set(...params.cameraPos);
+    controls.target.set(...params.cameraTarget);
+    controls.update();
+    silhouettesDirty = true;
+
+    refreshView();
+    renderScene();
+
+    return { dataUrl: renderer.domElement.toDataURL("image/png"), stats: getPartStats() };
+  },
+
+  // 目标遮罩：只渲染选中件的白色填充，其余隐藏，黑底。用于 offTargetPixels。
+  async renderMask(partName) {
+    const white = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    const prevBg = scene.background;
+    const saved = state.parts.map((p) => ({
+      p, gv: p.group.visible, mat: p.toon.material,
+      sv: p.silhouette.visible, lv: p.lowLine.visible, hv: p.highLine.visible, bv: p.boundary.visible
+    }));
+    scene.background = new THREE.Color(0x000000);
+    state.parts.forEach((p) => {
+      p.group.visible = p.name === partName;
+      p.silhouette.visible = p.lowLine.visible = p.highLine.visible = p.boundary.visible = false;
+      if (p.name === partName) p.toon.material = white;
+    });
+    renderScene();
+    const url = renderer.domElement.toDataURL("image/png");
+    scene.background = prevBg;
+    saved.forEach(({ p, gv, mat, sv, lv, hv, bv }) => {
+      p.group.visible = gv;
+      p.toon.material = mat;
+      p.silhouette.visible = sv;
+      p.lowLine.visible = lv;
+      p.highLine.visible = hv;
+      p.boundary.visible = bv;
+    });
+    applyMode(state.mode);
+    renderScene();
+    white.dispose();
+    return url;
+  },
+
+  // 线像素图：线条全部画成不透明白，填充只写深度不写颜色，黑底。用于 offTargetPixels。
+  async renderLineMap() {
+    const white = createLineStyle(0xffffff);
+    white.resolution.set(canvas.width, canvas.height);
+    const prevBg = scene.background;
+    scene.background = new THREE.Color(0x000000);
+    state.parts.forEach((p) => {
+      p.toon.material.colorWrite = false;
+      p.silhouette.material = white;
+      p.lowLine.material = white;
+      p.highLine.material = white;
+      p.boundary.material = white;
+    });
+    renderScene();
+    const url = renderer.domElement.toDataURL("image/png");
+    scene.background = prevBg;
+    state.parts.forEach((p) => { p.toon.material.colorWrite = true; });
+    applyMode(state.mode);
+    renderScene();
+    white.dispose();
+    return url;
+  }
+};
 </script>
 </body>
 </html>
