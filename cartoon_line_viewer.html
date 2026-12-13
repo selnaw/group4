@@ -265,6 +265,9 @@ const state = {
 };
 let pendingFrame = null;
 let silhouettesDirty = true;
+let batchRunning = false;
+let loadVersion = 0;
+let pendingLoad = null;
 // rAF 被节流时的兜底定时器，必须在首次渲染前就存在，否则会撞上暂时性死区
 let renderFallback = null;
 
@@ -337,28 +340,46 @@ function updateEdgeSetting(input) {
 }
 el.edgeSettings.querySelectorAll("input").forEach(updateEdgeSetting);
 
-function clearScene() {
+function disposeParts() {
   for (const part of state.parts) {
     for (const object of part.group.children) object.geometry.dispose();
     part.toon.material.dispose();
     root.remove(part.group);
   }
   state.parts = [];
+}
+
+function clearScene() {
+  disposeParts();
   state.selected = null;
   el.list.innerHTML = "";
   // 取放状态一并清掉，避免换模型后残留拖拽
+  cancelAnimationFrame(pull.raf);
+  clearTimeout(pullTimer);
+  pull.raf = pullTimer = null;
   pull.anims.length = 0;
   pull.dragging = null;
   pull.activeName = null;
+  downPos = null;
   controls.enabled = true;
-  if (canvas) canvas.style.cursor = "";
+  canvas.style.cursor = "";
   // 动画状态也要清，否则新模型会带着旧模型的过渡色与聚焦位姿
   state.colorOverride = null;
   state.focused = false;
   state.overviewPose = null;
   state.explodedView = false;
+  cancelAnimationFrame(tween.raf);
+  clearTimeout(tween.timer);
+  tween.raf = tween.timer = null;
   tween.list.length = 0;
   if (spinning) toggleSpin();
+  // 清掉上一次操作留下的惯性，避免新模型载入时视角继续漂移。
+  controls.enableDamping = false;
+  controls.update();
+  controls.enableDamping = true;
+  updateStats();
+  updatePullLabel();
+  requestRender();
 }
 
 function buildPart(name, geo, idx, tint) {
@@ -529,6 +550,7 @@ function pickedPart() {
 
 function updatePullLabel(busy) {
   if (!el.pullBtn) return;
+  el.spinBtn.disabled = !state.parts.length;
   const anyOut = state.parts.some((p) => p.offset.lengthSq() > 1e-6);
   if (el.resetPullBtn) el.resetPullBtn.disabled = !anyOut;
   if (el.explodeBtn) {
@@ -568,15 +590,9 @@ function togglePull() {
   }
 }
 
-function resetPulls(silent) {
+function resetPulls() {
   const targets = state.parts.filter((p) => p.offset.lengthSq() > 0);
   pull.activeName = null;
-  if (silent) {
-    for (const p of targets) setPartOffset(p, new THREE.Vector3());
-    requestRender();
-    updatePullLabel();
-    return;
-  }
   if (!targets.length) {
     updatePullLabel();
     return;
@@ -749,7 +765,7 @@ function toggleExplode() {
   if (!state.parts.length) return;
   const anyOut = state.parts.some((p) => p.offset.lengthSq() > 1e-6);
   if (anyOut) {
-    resetPulls(false);
+    resetPulls();
     updatePullLabel();
     return;
   }
@@ -911,12 +927,19 @@ function showError(msg) {
   el.err.innerHTML = msg;
 }
 
-function onModelLoaded(obj) {
+async function readModel(name) {
+  const url = "models/" + name;
+  if (/\.(glb|gltf)$/i.test(name)) return (await new GLTFLoader().loadAsync(url)).scene;
+  return new OBJLoader().loadAsync(url);
+}
+
+function buildMeshParts(obj) {
   const meshes = [];
   obj.traverse((o) => {
     if (o.isMesh) meshes.push(o);
   });
 
+  if (!meshes.length) throw new Error("模型中没有可渲染的网格");
   meshes.forEach((m, i) => {
     const geo = m.geometry.clone();
     m.updateWorldMatrix(true, false);
@@ -926,7 +949,9 @@ function onModelLoaded(obj) {
     const name = m.name && m.name.length ? m.name : "Part_" + (i + 1);
     buildPart(name, geo, i);
   });
+}
 
+function finishModel() {
   fitCamera();
   invalidateSilhouettes();
   computePullTargets();
@@ -945,27 +970,48 @@ function showLoadError() {
   );
 }
 
-function loadModel(name) {
-  state.model = name;
-  clearScene();
-  requestRender();
-  el.err.style.display = "none";
+// 内置模型和图片解码共用版本号，同名模型反复切换也只接受最后一次选择。
+function beginLoad(kind) {
+  if (pendingLoad === "hull") el.vwNote.textContent = "已取消上一次重建。";
+  if (pendingLoad === "image") el.imgNote.textContent = "已取消上一次解析。";
+  pendingLoad = kind;
+  el.batchBtn.disabled = el.shot.disabled = true;
+  return ++loadVersion;
+}
 
-  if (name === "__image__") {
-    if (!IMG.items || !IMG.items.length) {
-      showError("<div><b>还没有图像模型</b><br />先在左侧「图像建模」里选一张图片。</div>");
+function endLoad(version) {
+  if (version !== loadVersion) return;
+  pendingLoad = null;
+  el.batchBtn.disabled = el.shot.disabled = !state.parts.length;
+}
+
+function startScene(name) {
+  state.model = name;
+  el.model.value = name;
+  clearScene();
+  el.err.style.display = "none";
+}
+
+async function loadModel(name) {
+  if (batchRunning) return;
+  const version = beginLoad("model");
+  try {
+    if (name === "__image__" || name === "__hull__") {
+      showGeneratedModel(name);
       return;
     }
-    buildPartsFromItems(IMG.items);
-    return;
-  }
-
-  const url = "models/" + name;
-
-  if (name.endsWith(".glb") || name.endsWith(".gltf")) {
-    new GLTFLoader().load(url, (gltf) => onModelLoaded(gltf.scene), undefined, showLoadError);
-  } else {
-    new OBJLoader().load(url, onModelLoaded, undefined, showLoadError);
+    startScene(name);
+    const obj = await readModel(name);
+    if (version !== loadVersion) return;
+    buildMeshParts(obj);
+    finishModel();
+  } catch (err) {
+    if (version !== loadVersion) return;
+    clearScene();
+    showLoadError();
+    console.error("模型加载失败", name, err);
+  } finally {
+    endLoad(version);
   }
 }
 
@@ -976,8 +1022,7 @@ const IMG = {
   minAreaRatio: 0.0018,
   maxParts: 40,
   targetSize: 4.2,
-  items: null,
-  option: null
+  items: null
 };
 
 function loadImageFile(file) {
@@ -1296,33 +1341,21 @@ function buildImageItems(img) {
   return items;
 }
 
-function buildPartsFromItems(items) {
-  clearScene();
+function showGeneratedModel(name) {
+  const isHull = name === "__hull__";
+  const items = isHull ? HULL.items : IMG.items;
+  if (!items?.length) throw new Error("请先生成图像模型");
+  if (![...el.model.options].some((opt) => opt.value === name)) {
+    el.model.add(new Option(isHull ? "三视图模型（已重建）" : "单图模型（已生成）", name));
+  }
+  startScene(name);
   items.forEach((it, i) => {
     const geo = it.geo.clone();
     geo.computeVertexNormals();
     geo.computeBoundingBox();
     buildPart(it.name, geo, i, it.color);
   });
-  fitCamera();
-  invalidateSilhouettes();
-  computePullTargets();
-  state.selected = state.parts[0]?.name ?? null;
-  renderList();
-  refreshView();
-  updateStats();
-  updatePullLabel();
-  requestRender();
-}
-
-function ensureImageOption() {
-  if (IMG.option) return IMG.option;
-  const opt = document.createElement("option");
-  opt.value = "__image__";
-  opt.textContent = "图像模型（已上传）";
-  el.model.appendChild(opt);
-  IMG.option = opt;
-  return opt;
+  finishModel();
 }
 
 // ===== 三视图重建：visual hull，把三个正交投影的掩膜求交集 =====
@@ -1717,26 +1750,26 @@ function buildHullItems(frontImg, sideImg, topImg) {
 
 async function rebuildFromViews() {
   const V = HULL.views;
-  if (!V.front || !V.side || !V.top) return;
+  if (batchRunning || !V.front || !V.side || !V.top) return;
+  const version = beginLoad("hull");
   el.vwNote.textContent = "重建中…";
   try {
     const imgs = await Promise.all([loadImageFile(V.front), loadImageFile(V.side), loadImageFile(V.top)]);
+    if (version !== loadVersion) return;
     const t0 = performance.now();
     const items = buildHullItems(imgs[0], imgs[1], imgs[2]);
     if (!items.length) throw new Error("没生成出零件");
     HULL.items = items;
-    ensureImageOption();
-    IMG.items = null;
-    state.model = "__image__";
-    el.model.value = "__image__";
-    el.err.style.display = "none";
-    buildPartsFromItems(items);
+    showGeneratedModel("__hull__");
     const ms = Math.round(performance.now() - t0);
     document.body.dataset.hullDebug = HULL.debug.join(" / ");
     el.vwNote.textContent = "已按三视图重建 " + items.length + " 个零件，用时 " + ms + " ms。" + (HULL.debug[3] || "");
   } catch (err) {
+    if (version !== loadVersion) return;
     console.error(err);
     el.vwNote.textContent = "重建失败：" + (err && err.message ? err.message : "未知错误");
+  } finally {
+    endLoad(version);
   }
 }
 
@@ -1759,6 +1792,10 @@ el.vwFile.addEventListener("change", (e) => {
   e.target.value = "";
 });
 el.vwClear.addEventListener("click", () => {
+  if (pendingLoad === "hull") {
+    endLoad(loadVersion);
+    loadVersion++;
+  }
   HULL.views = { front: null, side: null, top: null };
   el.vwFrontTag.textContent = "未选";
   el.vwSideTag.textContent = "未选";
@@ -1767,26 +1804,27 @@ el.vwClear.addEventListener("click", () => {
 });
 
 async function handleImagePick(file) {
-  if (!file) return;
+  if (!file || batchRunning) return;
+  const version = beginLoad("image");
   el.imgNote.textContent = "解析中…";
   try {
     const img = await loadImageFile(file);
+    if (version !== loadVersion) return;
     const t0 = performance.now();
     const items = buildImageItems(img);
     if (!items.length) throw new Error("没提取到可用轮廓");
     IMG.items = items;
-    ensureImageOption();
-    state.model = "__image__";
-    el.model.value = "__image__";
-    el.err.style.display = "none";
-    buildPartsFromItems(items);
+    showGeneratedModel("__image__");
     const ms = Math.round(performance.now() - t0);
     document.body.dataset.imgDebug = (IMG.debug || []).join(" / ");
     el.imgNote.textContent = "已生成 " + items.length + " 个零件，用时 " + ms + " ms。选中后可以直接拖出或拆解。";
   } catch (err) {
+    if (version !== loadVersion) return;
     console.error(err);
     el.imgNote.textContent = "解析失败：" + (err && err.message ? err.message : "未知错误") +
       (IMG.debug ? "｜" + IMG.debug.join(" / ") : "");
+  } finally {
+    endLoad(version);
   }
 }
 
@@ -1796,10 +1834,7 @@ el.imgFile.addEventListener("change", (e) => {
   handleImagePick(file);
   e.target.value = "";
 });
-el.imgBack.addEventListener("click", () => {
-  el.model.value = "desk_complex.glb";
-  loadModel("desk_complex.glb");
-});
+el.imgBack.addEventListener("click", () => loadModel("desk_complex.glb"));
 
 // 点击拾取零件，拖动超过 6 像素视为旋转操作；按在已选中的零件上则是把它拖出来
 let downPos = null;
@@ -1869,7 +1904,7 @@ canvas.addEventListener("pointerup", (e) => {
 });
 
 el.pullBtn.addEventListener("click", togglePull);
-el.resetPullBtn.addEventListener("click", () => resetPulls(false));
+el.resetPullBtn.addEventListener("click", resetPulls);
 el.focusBtn.addEventListener("click", toggleFocus);
 el.explodeBtn.addEventListener("click", toggleExplode);
 el.spinBtn.addEventListener("click", toggleSpin);
@@ -1975,6 +2010,7 @@ function renderSceneInner() {
 }
 
 function resize() {
+  if (batchRunning) return;
   renderer.setSize(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight), false);
   updateViewLayout();
   refreshView();
@@ -2069,39 +2105,6 @@ function fitView(dirArray, upArray) {
   controls.update();
 }
 
-function loadModelAsync(name) {
-  state.model = name;
-  el.model.value = name;
-  clearScene();
-  el.err.style.display = "none";
-
-  if (name === "__image__") {
-    if (!IMG.items || !IMG.items.length) {
-      showLoadError();
-      return Promise.reject(new Error("no image model"));
-    }
-    buildPartsFromItems(IMG.items);
-    return Promise.resolve();
-  }
-
-  const url = "models/" + name;
-  return new Promise((resolve, reject) => {
-    const done = (obj) => {
-      onModelLoaded(obj);
-      resolve();
-    };
-    const fail = (e) => {
-      showLoadError();
-      reject(e);
-    };
-    if (name.endsWith(".glb") || name.endsWith(".gltf")) {
-      new GLTFLoader().load(url, (gltf) => done(gltf.scene), undefined, fail);
-    } else {
-      new OBJLoader().load(url, done, undefined, fail);
-    }
-  });
-}
-
 function stampNow() {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, "0");
@@ -2166,31 +2169,67 @@ function setBatchProgress(done, total, label) {
 }
 
 async function runBatch() {
-  if (!state.parts.length) return;
-  const prev = { model: state.model, mode: state.mode, selected: state.selected, ratio: renderer.getPixelRatio() };
+  if (batchRunning || pendingLoad || !state.parts.length || pull.dragging) return;
+  batchRunning = true;
+  const panel = el.batchBtn.closest("aside");
+  panel.inert = canvas.inert = true;
+  el.batchBtn.disabled = true;
+  const resumeSpin = spinning;
+  if (resumeSpin) toggleSpin();
+  setBatchProgress(0, 1, "正在准备导出…");
+
+  try {
+    // 先让正在进行的取放和聚焦完成，避免动画回调影响导出相机。
+    while (pull.anims.length || tween.list.length) {
+      await new Promise((resolve) => setTimeout(resolve, 32));
+    }
+    await exportBatch();
+  } catch (err) {
+    setBatchProgress(0, 1, "导出失败：" + err.message);
+    console.error("批量导出失败", err);
+  } finally {
+    batchRunning = false;
+    panel.inert = canvas.inert = false;
+    el.batchBtn.disabled = false;
+    controls.enabled = true;
+    resize();
+    invalidateSilhouettes();
+    if (resumeSpin) toggleSpin();
+  }
+}
+
+async function exportBatch() {
   const jobs = [];
   for (const m of BATCH_MODELS) for (const v of BATCH_VIEWS) for (const mode of BATCH_MODES) jobs.push({ m, v, mode });
 
-  // 先复位再禁用按钮，避免 updatePullLabel 把禁用态改回去
-  resetPulls(true);
-  state.colorOverride = null;
-  if (spinning) toggleSpin();
-  el.batchBtn.disabled = true;
-  el.shot.disabled = true;
-  el.pullBtn.disabled = true;
-  el.resetPullBtn.disabled = true;
-  if (el.explodeBtn) el.explodeBtn.disabled = true;
-  if (el.focusBtn) el.focusBtn.disabled = true;
-  if (el.spinBtn) el.spinBtn.disabled = true;
-  el.batchBarWrap.hidden = false;
-  el.batchText.hidden = false;
-  setBatchProgress(0, jobs.length, "准备中，共 " + jobs.length + " 张");
+  // 保留原零件及其位移，导出只操作临时模型。恢复时不依赖再次加载文件。
+  const prev = {
+    parts: state.parts, mode: state.mode, selected: state.selected, ratio: renderer.getPixelRatio(),
+    camera: camera.clone(), target: controls.target.clone(), damping: controls.enableDamping
+  };
+  for (const part of prev.parts) root.remove(part.group);
+  state.parts = [];
+  try {
+    controls.enabled = false;
+    controls.enableDamping = false;
+    controls.update();
+    renderer.setPixelRatio(1);
+    renderer.setSize(BATCH_WIDTH, BATCH_HEIGHT, false);
+    await renderBatchJobs(jobs);
+  } finally {
+    disposeParts();
+    state.parts = prev.parts;
+    for (const part of state.parts) root.add(part.group);
+    state.mode = prev.mode;
+    state.selected = prev.selected;
+    camera.copy(prev.camera);
+    controls.target.copy(prev.target);
+    controls.enableDamping = prev.damping;
+    renderer.setPixelRatio(prev.ratio);
+  }
+}
 
-  // 输出尺寸固定，保证不同机器出图一致
-  renderer.setPixelRatio(1);
-  renderer.setSize(BATCH_WIDTH, BATCH_HEIGHT, false);
-  updateViewLayout();
-
+async function renderBatchJobs(jobs) {
   let zip = null;
   try {
     const mod = await import("https://fastly.jsdelivr.net/npm/jszip@3.10.1/+esm");
@@ -2205,92 +2244,70 @@ async function runBatch() {
   let failed = 0;
   let currentModel = null;
 
-  try {
-    for (const job of jobs) {
-      const partName = job.m.parts[job.v.key];
-      try {
-        if (job.m.file !== currentModel) {
-          await loadModelAsync(job.m.file);
-          currentModel = job.m.file;
-        }
-        state.selected = partName;
-        renderList();
-        state.mode = job.mode;
-        el.mode.value = job.mode;
-        updateViewLayout();
-        fitView(job.v.dir, job.v.up);
-        applyMode();
-        renderScene();
-
-        const dataUrl = canvas.toDataURL("image/png");
-        const base = job.m.file.replace(/\.[^.]+$/, "");
-        const imageId = [base, job.v.key, job.mode, partName].join("_");
-        const name = imageId + ".png";
-        files.push({ name, blob: await (await fetch(dataUrl)).blob(), dataUrl });
-        if (BATCH_SINK) {
-          await fetch(BATCH_SINK + "?name=" + encodeURIComponent(name), { method: "POST", body: dataUrl });
-        }
-        rows.push({
-          imageId,
-          model: base,
-          view: job.v.key,
-          mode: job.mode,
-          selectedPart: partName,
-          cameraPos: camera.position.toArray().map((n) => +n.toFixed(4)).join(" "),
-          cameraTarget: controls.target.toArray().map((n) => +n.toFixed(4)).join(" "),
-          lowAngle: state.lowAngle,
-          highAngle: state.highAngle,
-          lineOpacity: CONFIG.neighborOpacity,
-          width: BATCH_WIDTH,
-          height: BATCH_HEIGHT
-        });
-      } catch (err) {
-        failed += 1;
-        console.error("批量导出失败", job, err);
-      }
-      done += 1;
-      setBatchProgress(done, jobs.length, "导出中 " + done + " / " + jobs.length);
-      await new Promise((r) => {
-        requestAnimationFrame(r);
-        // 标签页在后台时 rAF 会被暂停，用定时器兜底，避免批量卡住
-        setTimeout(r, 120);
-      });
-    }
-
-    const tail = failed ? "，失败 " + failed + " 张" : "";
-    if (zip) {
-      for (const f of files) zip.file(f.name, f.blob);
-      zip.file("params.csv", buildParamsCsv(rows));
-      zip.file("README.txt", buildBatchReadme(rows.length));
-      const blob = await zip.generateAsync({ type: "blob" });
-      downloadBlob(blob, "batch_" + jobs.length + "_" + stampNow() + ".zip");
-      setBatchProgress(jobs.length, jobs.length, "完成 " + files.length + " 张，压缩包已下载" + tail);
-    } else {
-      for (const f of files) downloadDataUrl(f.dataUrl, f.name);
-      downloadText(buildParamsCsv(rows), "params.csv");
-      setBatchProgress(jobs.length, jobs.length, "压缩库不可用，已逐张下载 " + files.length + " 张" + tail);
-    }
-  } finally {
-    renderer.setPixelRatio(prev.ratio);
-    renderer.setSize(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight), false);
-    updateViewLayout();
+  for (const job of jobs) {
+    const partName = job.m.parts[job.v.key];
     try {
-      if (prev.model !== state.model) await loadModelAsync(prev.model);
-    } catch (e) {
-      /* 恢复失败不影响已导出的图 */
+      if (job.m.file !== currentModel) {
+        const obj = await readModel(job.m.file);
+        disposeParts();
+        buildMeshParts(obj);
+        currentModel = job.m.file;
+      }
+      state.selected = partName;
+      state.mode = job.mode;
+      updateViewLayout();
+      fitView(job.v.dir, job.v.up);
+      silhouettesDirty = true;
+      applyMode();
+      renderSceneInner();
+
+      const dataUrl = canvas.toDataURL("image/png");
+      const base = job.m.file.replace(/\.[^.]+$/, "");
+      const imageId = [base, job.v.key, job.mode, partName].join("_");
+      const name = imageId + ".png";
+      files.push({ name, blob: await (await fetch(dataUrl)).blob(), dataUrl });
+      if (BATCH_SINK) {
+        await fetch(BATCH_SINK + "?name=" + encodeURIComponent(name), { method: "POST", body: dataUrl });
+      }
+      rows.push({
+        imageId,
+        model: base,
+        view: job.v.key,
+        mode: job.mode,
+        selectedPart: partName,
+        cameraPos: camera.position.toArray().map((n) => +n.toFixed(4)).join(" "),
+        cameraTarget: controls.target.toArray().map((n) => +n.toFixed(4)).join(" "),
+        lowAngle: state.lowAngle,
+        highAngle: state.highAngle,
+        lineOpacity: CONFIG.neighborOpacity,
+        width: BATCH_WIDTH,
+        height: BATCH_HEIGHT
+      });
+    } catch (err) {
+      failed += 1;
+      console.error("批量导出失败", job, err);
     }
-    state.mode = prev.mode;
-    el.mode.value = prev.mode;
-    camera.up.set(0, 1, 0);
-    updateViewLayout();
-    if (prev.selected && state.parts.some((p) => p.name === prev.selected)) selectPart(prev.selected);
-    renderList();
-    refreshView();
-    el.batchBtn.disabled = false;
-    el.shot.disabled = false;
-    el.resetPullBtn.disabled = false;
-    if (el.spinBtn) el.spinBtn.disabled = false;
-    updatePullLabel();
+    done += 1;
+    setBatchProgress(done, jobs.length, "导出中 " + done + " / " + jobs.length);
+    await new Promise((r) => {
+      requestAnimationFrame(r);
+      // 标签页在后台时 rAF 会被暂停，用定时器兜底，避免批量卡住
+      setTimeout(r, 120);
+    });
+  }
+
+  const tail = failed ? "，失败 " + failed + " 张" : "";
+  if (zip) {
+    for (const f of files) zip.file(f.name, f.blob);
+    zip.file("params.csv", buildParamsCsv(rows));
+    zip.file("README.txt", buildBatchReadme(rows.length));
+    const blob = await zip.generateAsync({ type: "blob" });
+    downloadBlob(blob, "batch_" + jobs.length + "_" + stampNow() + ".zip");
+    setBatchProgress(jobs.length, jobs.length, "完成 " + files.length + " 张，压缩包已下载" + tail);
+  } else {
+    for (const f of files) downloadDataUrl(f.dataUrl, f.name);
+    downloadText(buildParamsCsv(rows), "params.csv");
+    setBatchProgress(jobs.length, jobs.length, "压缩库不可用，已逐张下载 " + files.length + " 张" + tail);
   }
 }
 
