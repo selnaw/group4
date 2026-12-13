@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>零件定位实验 · EX1</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#203145;background:#f5f6f8;font:16px/1.7 "Segoe UI","Microsoft YaHei",sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;padding:16px 4vw;background:white;border-bottom:1px solid #dce1e8}
+header span,small{font-size:14px;color:#506480}
+main{margin:auto;max-width:640px;padding:8vh 28px}
+h1{font-size:28px;letter-spacing:.02em;line-height:1.4;margin:0 0 24px}
+p{margin:12px 0 20px}
+label{display:block;margin-bottom:6px}
+input,button,a{font:inherit;border-radius:6px;padding:9px 16px}
+input{border:1px solid #98a8bc;width:130px}
+button,a{background:#235fb2;color:white;border:0;cursor:pointer;text-decoration:none}
+button:disabled{opacity:.6;cursor:wait}
+button.secondary{background:#e0e7f0;color:#233f63}
+:focus-visible{outline:3px solid #efad48;outline-offset:3px}
+#notice{color:#a33127}
+#trial{text-align:center}
+#trial h1{font-size:21px;margin:12px 0}
+#picture{display:block;margin:auto;max-width:96vw;max-height:calc(100vh - 145px);width:auto;height:auto;cursor:crosshair;user-select:none}
+#picture[hidden]{display:none}
+#part{color:#225da9}
+progress{accent-color:#235fb2;vertical-align:middle;margin-left:12px}
+</style>
+<header><strong>零件定位实验</strong><span id="status">共 9 题</span></header>
+<main id="intro">
+  <h1>找到指定零件，点击一次</h1>
+  <p>你会看到 9 张静态模型图。每张图上方会显示一个零件名称，请尽快用鼠标左键点击它。每题只记录第一次点击，点在图片空白处也会计入。</p>
+  <p>准备好再开始每一题。作答时请保持本窗口可见，不要切换页面或缩放窗口。</p>
+  <p><small>自愿参加，可随时关闭页面退出。仅记录匿名编号、题目、首点位置、对错和耗时。数据只在本页处理，完成后可下载给实验组织者。</small></p>
+  <form id="entry">
+    <label for="code">组织者分配的匿名编号（1–999）</label>
+    <input type="number" id="code" min="1" max="999" step="1" required autocomplete="off">
+    <button id="start">同意并准备</button>
+  </form>
+  <p id="notice" role="alert"></p>
+</main>
+<main id="pause" hidden>
+  <h1 id="heading"></h1>
+  <p id="message"></p>
+  <button id="next">显示题目</button>
+</main>
+<div id="trial" hidden>
+  <h1>请点击 <strong id="part"></strong></h1>
+  <img id="picture" alt="待定位零件的模型图" draggable="false" hidden>
+</div>
+<main id="finish" hidden>
+  <h1>已完成全部 9 题</h1>
+  <p>谢谢参与。请下载本次记录，将文件交给实验组织者。关闭页面或开始下一人前请确认文件已保存。</p>
+  <a id="download">下载 CSV</a>
+  <button id="again" class="secondary" disabled>下一位参加者</button>
+</main>
+<script type="module" src="study.js"></script>
+</html>

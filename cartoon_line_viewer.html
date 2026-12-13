@@ -50,6 +50,8 @@
     .bar span{display:block;height:100%;width:0;background:var(--accent);transition:width .15s linear}
     .batch-text{font-size:11.5px;color:var(--muted);line-height:1.6}
     button:disabled{opacity:.55;cursor:not-allowed}
+    .study-link{display:inline-block;font-size:12.5px;margin-top:10px;color:var(--accent)}
+    #recordStatus{display:block;margin-top:4px;font-size:11.5px;color:var(--muted)}
   </style>
 </head>
 <body>
@@ -198,6 +200,8 @@
 
   <section>
     <button id="shot" style="width:100%">导出当前视角 PNG</button>
+    <button id="record" style="width:100%;margin-top:7px" disabled>开始录制画布</button>
+    <span id="recordStatus" role="status">仅画布，无声 WebM，最长 5 分钟。改变窗口大小会停止并保存。</span>
   </section>
 
   <section>
@@ -206,6 +210,7 @@
     <div class="bar" id="batchBarWrap" hidden><span id="batchBar"></span></div>
     <div class="batch-text" id="batchText" hidden>准备中</div>
     <div class="note">三模型 × 三视角 × 四模式共 36 张。固定使用两级强调、预设单选和手动阈值 <span id="batchAngles"></span>。压缩包内附 params.csv。</div>
+    <a class="study-link" href="experiments/study.html" target="_blank" rel="noopener">打开零件定位实验 ↗</a>
   </section>
 </aside>
 
@@ -230,6 +235,7 @@
 
 <script type="module">
 import * as THREE from "three";
+import { createRecorder } from "./core/recorder.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -592,6 +598,7 @@ function kickPull() {
   if (pullTimer === null) pullTimer = setTimeout(stepPull, 16);
 }
 
+const pullPosition = new THREE.Vector3();
 function stepPull() {
   if (pull.raf !== null) {
     cancelAnimationFrame(pull.raf);
@@ -606,13 +613,12 @@ function stepPull() {
   const finished = [];
   for (const a of pull.anims) {
     const k = Math.min(1, Math.max(0, (now - a.t0) / a.dur));
-    setPartOffset(a.part, a.from.clone().lerp(a.to, easeOutCubic(k)));
+    setPartOffset(a.part, pullPosition.lerpVectors(a.from, a.to, easeOutCubic(k)));
     if (k < 1) rest.push(a);
     else finished.push(a);
   }
   pull.anims = rest;
-  if (pull.anims.length) renderScene();
-  else requestRender();
+  requestRender();
   for (const a of finished) if (a.done) a.done();
   if (pull.anims.length) kickPull();
 }
@@ -624,7 +630,7 @@ function selectedParts() {
 function updatePullLabel(busy) {
   if (!el.pullBtn) return;
   el.spinBtn.disabled = !state.parts.length;
-  const anyOut = state.parts.some((p) => p.offset.lengthSq() > 1e-6);
+  const anyOut = pull.anims.length > 0 || state.parts.some((p) => p.offset.lengthSq() > 1e-6);
   if (el.resetPullBtn) el.resetPullBtn.disabled = !anyOut;
   if (el.explodeBtn) {
     el.explodeBtn.textContent = anyOut ? "收回全部" : "拆解演示";
@@ -660,7 +666,9 @@ function togglePull() {
 }
 
 function resetPulls() {
-  const targets = state.parts.filter((p) => p.offset.lengthSq() > 0);
+  // 收回时也取消尚处于延迟阶段的零件，避免其稍后又弹出。
+  const pending = new Set(pull.anims.map(a => a.part));
+  const targets = state.parts.filter(p => p.offset.lengthSq() > 0 || pending.has(p));
   if (!targets.length) {
     updatePullLabel();
     return;
@@ -726,7 +734,7 @@ function tweenStep() {
     else finished.push(t);
   }
   tween.list = rest;
-  renderScene();
+  requestRender();
   for (const t of finished) if (t.onDone) t.onDone();
   if (tween.list.length) kickTween();
 }
@@ -844,7 +852,7 @@ function toggleFocus() {
 
 function toggleExplode() {
   if (!state.parts.length) return;
-  const anyOut = state.parts.some((p) => p.offset.lengthSq() > 1e-6);
+  const anyOut = pull.anims.length > 0 || state.parts.some((p) => p.offset.lengthSq() > 1e-6);
   if (anyOut) {
     resetPulls();
     updatePullLabel();
@@ -876,46 +884,26 @@ function toggleExplode() {
 
 // ===== 自动旋转 =====
 let spinning = false;
-let spinRaf = null;
-let spinTimer = null;
-
-function stopSpinLoop() {
-  if (spinRaf !== null) {
-    cancelAnimationFrame(spinRaf);
-    spinRaf = null;
-  }
-  if (spinTimer !== null) {
-    clearTimeout(spinTimer);
-    spinTimer = null;
-  }
-}
+let spinLast = 0;
+const spinOffset = new THREE.Vector3();
+const verticalAxis = new THREE.Vector3(0, 1, 0);
 
 function toggleSpin() {
   spinning = !spinning;
-  if (el.spinBtn) {
-    el.spinBtn.textContent = spinning ? "停止旋转" : "自动旋转";
-    el.spinBtn.classList.toggle("active", spinning);
-  }
-  if (!spinning) {
-    stopSpinLoop();
-    return;
-  }
-  spinStep();
+  el.spinBtn.textContent = spinning ? "停止旋转" : "自动旋转";
+  el.spinBtn.classList.toggle("active", spinning);
+  spinLast = performance.now();
+  requestRender();
 }
 
 function spinStep() {
-  if (!spinning) return;
-  // 双路驱动：rAF 负责流畅，定时器保证后台标签页也不会停摆
-  stopSpinLoop();
-  const offset = camera.position.clone().sub(controls.target);
-  offset.applyAxisAngle(new THREE.Vector3(0, 1, 0), 0.008);
-  camera.position.copy(controls.target).add(offset);
-  // 位置变了必须重新对准控制点，否则模型会滑出画面
-  camera.lookAt(controls.target);
+  const now = performance.now();
+  // 固定角速度，长时间切到后台时不要一次跨过很大的角度。
+  const elapsed = Math.min(100, now - spinLast);
+  spinLast = now;
+  spinOffset.subVectors(camera.position, controls.target).applyAxisAngle(verticalAxis, elapsed * 0.00048);
+  camera.position.copy(controls.target).add(spinOffset);
   silhouettesDirty = true;
-  renderScene();
-  spinRaf = requestAnimationFrame(spinStep);
-  spinTimer = setTimeout(spinStep, 16);
 }
 
 // 画布上的单点拾取，拖拽和点选共用
@@ -1107,10 +1095,18 @@ function showLoadError() {
 }
 
 // 内置模型和图片解码共用版本号，同名模型反复切换也只接受最后一次选择。
+const recording = createRecorder(canvas, document.getElementById("record"), document.getElementById("recordStatus"), {
+  canStart: () => !pendingLoad && !batchRunning && !!state.parts.length,
+  onChange: () => { el.batchBtn.disabled = recording.active() || !!pendingLoad || !state.parts.length; },
+  save: blob => downloadBlob(blob, "viewer_" + stampNow() + ".webm"),
+  render: requestRender
+});
+
 function beginLoad(kind) {
   if (pendingLoad === "hull") el.vwNote.textContent = "已取消上一次重建。";
   if (pendingLoad === "image") el.imgNote.textContent = "已取消上一次解析。";
   pendingLoad = kind;
+  recording.sync();
   el.batchBtn.disabled = el.shot.disabled = true;
   return ++loadVersion;
 }
@@ -1118,7 +1114,9 @@ function beginLoad(kind) {
 function endLoad(version) {
   if (version !== loadVersion) return;
   pendingLoad = null;
-  el.batchBtn.disabled = el.shot.disabled = !state.parts.length;
+  el.shot.disabled = !state.parts.length;
+  el.batchBtn.disabled = recording.active() || !state.parts.length;
+  recording.sync();
 }
 
 function startScene(name) {
@@ -2175,28 +2173,25 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
-// 后台标签页或被遮挡时浏览器会暂停 requestAnimationFrame，用定时器兜底保证画面一定会刷新
+// 拆解、聚焦、旋转和交互共享一次绘制。正常帧到达时主动撤销备用定时器。
 function requestRender() {
-  if (pendingFrame === null) pendingFrame = requestAnimationFrame(animate);
-  if (renderFallback === null) {
-    renderFallback = setTimeout(() => {
-      renderFallback = null;
-      if (pendingFrame !== null) {
-        cancelAnimationFrame(pendingFrame);
-        pendingFrame = null;
-      }
-      controls.update();
-      renderScene();
-    }, 90);
-  }
+  if (pendingFrame !== null) return;
+  pendingFrame = requestAnimationFrame(animate);
+  renderFallback = setTimeout(() => {
+    cancelAnimationFrame(pendingFrame);
+    animate();
+  }, 90);
 }
 
 function animate() {
-  // Keep updating while OrbitControls is still applying damping after a drag.
+  clearTimeout(renderFallback);
+  renderFallback = null;
+  if (spinning) spinStep();
   const moving = controls.update();
-  renderScene();
+  // 批量导出直接调用 renderSceneInner，避免调度器在帧间改写实验画布。
+  if (!batchRunning) renderScene();
   pendingFrame = null;
-  if (moving) requestRender();
+  if (spinning || moving) requestRender();
 }
 
 // ===== 批量导出（F11）=====
@@ -2357,9 +2352,11 @@ function batchPlan(options) {
 
 async function runBatch(options = {}, onFrame) {
   if (batchRunning || pendingLoad || !state.parts.length || pull.dragging) throw new Error("查看器尚未就绪");
+  if (recording.active()) throw new Error("请先停止录制");
   if (options.measure && !onFrame) throw new Error("指标导出需要逐帧回调");
   const plan = batchPlan(options);
   batchRunning = true;
+  recording.sync();
   const panel = el.batchBtn.closest("aside");
   panel.inert = canvas.inert = true;
   el.batchBtn.disabled = true;
@@ -2378,6 +2375,7 @@ async function runBatch(options = {}, onFrame) {
     throw err;
   } finally {
     batchRunning = false;
+    recording.sync();
     panel.inert = canvas.inert = false;
     el.batchBtn.disabled = false;
     controls.enabled = true;

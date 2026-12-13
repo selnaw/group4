@@ -4,7 +4,7 @@
 
 ## 一、三维模型
 
-三个模型全部由本组用 Blender 5.0.1 的 bpy 脚本自行建模，未下载任何外部模型、贴图或扫描数据。
+三个模型全部由本组用 Blender 的 bpy 脚本自行建模（原版 5.0.1，书桌修复用 5.1.2），未下载任何外部模型、贴图或扫描数据。
 
 | 模型 | 文件 | 生成脚本 | 零件数 | 三角面 |
 | --- | --- | --- | --- | --- |
@@ -22,7 +22,7 @@
 | OrbitControls | 随 Three.js examples | MIT | 旋转、缩放、平移 | https://threejs.org/examples/ |
 | GLTFLoader | 随 Three.js examples | MIT | 读取 GLB | https://threejs.org/examples/ |
 | OBJLoader | 随 Three.js examples | MIT | 读取备用 OBJ | https://threejs.org/examples/ |
-| EdgesGeometry | 随 Three.js 核心 | MIT | 按角度阈值提取特征边 | https://threejs.org/docs/#api/en/geometries/EdgesGeometry |
+| LineSegments2、LineMaterial | 随 Three.js examples | MIT | 绘制可调宽度的线段 | https://github.com/mrdoob/three.js/tree/r160/examples/jsm/lines |
 
 通过 jsDelivr CDN 以 importmap 方式引入，未做本地打包。
 
@@ -32,7 +32,7 @@
 | --- | --- | --- |
 | 非真实感渲染与技术插图的可读性 | Gooch B., Gooch A., Shirley P., Cohen E. *A Non-Photorealistic Lighting Model for Automatic Technical Illustration.* SIGGRAPH 1998. | 立论依据，说明去除照片级光照、改用色阶着色有助于读形状 |
 | 卡通着色 | Three.js 官方示例 `webgl_materials_toon` | 三档色阶的卡通材质 |
-| 背面膨胀轮廓 | Three.js 官方示例 `webgl_materials_outline`（Inverted Hull 思路） | 零件外轮廓 |
+| 视点相关轮廓 | 本组实现 `core/edgeClassify.js` | 依据共享边两侧的面朝向变化提取轮廓 |
 | 按二面角提取折痕边 | Three.js 文档 `EdgesGeometry` 的 thresholdAngle 参数 | 折痕边与边界边的区分 |
 
 ## 四、本项目自己的贡献
@@ -48,15 +48,15 @@
 
 | 工具 | 版本 | 用途 | 许可证说明 |
 | --- | --- | --- | --- |
-| Blender | 5.0.1 | 建模、导出 GLB、渲染预览 | GPL，仅作为工具使用，不影响本项目产物的授权 |
+| Blender | 5.0.1、5.1.2 | 建模、导出 GLB、渲染预览 | GPL，仅作为工具使用，不影响本项目产物的授权 |
 | Python | 3.13 | 跑 bpy 脚本与统计脚本 | PSF |
-| Playwright | 待定（P1 引入） | 批量截图 | Apache-2.0 |
+| Playwright | 1.66.0 | 自动出图与浏览器验收 | Apache-2.0 |
 | Git | 已装 | 版本管理 | GPL |
 
 ## 六、写作时怎么引用
 
 正文第一次出现某技术时给编号，例如
 
-> 卡通着色将光照量化为三档色阶 [2]，轮廓由背面膨胀的壳体生成 [3]。
+> 卡通着色将光照量化为三档色阶 [2]，轮廓取自一侧朝向相机、另一侧背向相机的共享边。
 
 参考文献列表按正文出现顺序排列，格式统一用作者加年份加会议或链接。答辩被问到「这部分是谁做的」时，指到本文件的对应章节。

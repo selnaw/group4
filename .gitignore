@@ -6,3 +6,8 @@ _tmp_*
 
 # 演示视频体积太大，不入库，单独交付
 *.mp4
+*.webm
+
+# 被试原始记录、个人统计和导出的研究数据仅保留在本地
+experiments/private/
+study_P*.csv
