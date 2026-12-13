@@ -36,6 +36,10 @@
     .hint{position:absolute;left:14px;bottom:12px;font-size:11.5px;color:var(--muted);background:rgba(244,242,237,.85);padding:5px 9px;border-radius:5px}
     #err{position:absolute;inset:0;display:none;place-items:center;text-align:center;padding:30px;background:rgba(244,242,237,.96);font-size:13px;line-height:2}
     #err code{background:#e8ebef;padding:2px 6px;border-radius:4px}
+    .bar{height:5px;background:#e6eaef;border-radius:3px;overflow:hidden;margin:8px 0 5px}
+    .bar span{display:block;height:100%;width:0;background:var(--accent);transition:width .15s linear}
+    .batch-text{font-size:11.5px;color:var(--muted);line-height:1.6}
+    button:disabled{opacity:.55;cursor:not-allowed}
   </style>
 </head>
 <body>
@@ -115,6 +119,14 @@
 
   <section>
     <button id="shot" style="width:100%">导出当前视角 PNG</button>
+  </section>
+
+  <section>
+    <h2>批量导出</h2>
+    <button id="batchBtn" style="width:100%">导出 36 张对比图（zip）</button>
+    <div class="bar" id="batchBarWrap" hidden><span id="batchBar"></span></div>
+    <div class="batch-text" id="batchText" hidden>准备中</div>
+    <div class="note">三模型 × 三视角 × 四模式共 36 张。命名格式为 模型_视角_模式_选中件.png，压缩包内附 params.csv 记录每张的相机位置、阈值与尺寸。</div>
   </section>
 </aside>
 
@@ -221,6 +233,10 @@ const el = {
   statBoundary: document.getElementById("statBoundary"),
   edgeSettings: document.getElementById("edgeSettings"),
   shot: document.getElementById("shot"),
+  batchBtn: document.getElementById("batchBtn"),
+  batchBarWrap: document.getElementById("batchBarWrap"),
+  batchBar: document.getElementById("batchBar"),
+  batchText: document.getElementById("batchText"),
   err: document.getElementById("err")
 };
 
@@ -334,7 +350,8 @@ function applyMode(mode = state.mode === "compare" ? "emphasis" : state.mode) {
     if (outlineOnly) {
       p.toon.material.color.set(0xfaf8f3);
     } else if (emphasize) {
-      p.toon.material.color.offsetHSL(0, dim ? -0.28 : 0.06, dim ? 0.24 : 0.1);
+      // 选中件保留原填充色，周围件推向右上角变淡，保证对照图里差异肉眼可辨
+      if (dim) p.toon.material.color.offsetHSL(0, -0.3, 0.26);
     }
     p.silhouette.visible = edgeStyles.silhouette.visible;
     p.silhouette.material = edgeStyles.silhouette[strength];
@@ -565,6 +582,274 @@ function animate() {
   pendingFrame = null;
   if (moving) requestRender();
 }
+
+// ===== 批量导出（F11）=====
+// 三模型 × 三视角 × 四模式 = 36 张，命名与 README 7.2 的 RenderParams 对齐
+const BATCH_WIDTH = 1600;
+const BATCH_HEIGHT = 1000;
+const BATCH_MODELS = [
+  { file: "desk_complex.glb", parts: { front: "Drawer_Front", side: "Leg_FR", top: "DeskTop" } },
+  { file: "appliance_complex.glb", parts: { front: "Button_01", side: "Handle_Bar", top: "Lid_01" } },
+  { file: "mechanical_complex.glb", parts: { front: "Gear_Large", side: "End_Cap", top: "Shaft_Main" } }
+];
+const BATCH_VIEWS = [
+  { key: "front", dir: [0.18, 0.28, -1], up: [0, 1, 0] },
+  { key: "side", dir: [1, 0.28, 0.12], up: [0, 1, 0] },
+  { key: "top", dir: [0.45, 1, 0.7], up: [0, 0, -1] }
+];
+const BATCH_MODES = ["outline", "uniform", "emphasis", "compare"];
+// 可选：?sink=http://localhost:8001/save 时把每张图直接写到本地，供批量跑图与验收使用
+const BATCH_SINK = new URLSearchParams(location.search).get("sink");
+
+function fitView(dirArray, upArray) {
+  const box = new THREE.Box3();
+  for (const part of state.parts) box.union(part.geo.boundingBox);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z) || 1;
+
+  const upHint = upArray ? new THREE.Vector3(upArray[0], upArray[1], upArray[2]) : new THREE.Vector3(0, 1, 0);
+  const dir = new THREE.Vector3(dirArray[0], dirArray[1], dirArray[2]).normalize();
+  const forward = dir.clone().negate();
+  const right = new THREE.Vector3().crossVectors(forward, upHint);
+  if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+  // 画面水平轴锁在世界水平面，俯视时模型不会歪
+  right.y = 0;
+  if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+  right.normalize();
+  const up = new THREE.Vector3().crossVectors(right, forward).normalize();
+  camera.up.copy(up);
+
+  // 按该视角下的实际投影尺寸取景，窄边视角不会留大片空白
+  let halfW = 0, halfH = 0, halfD = 0;
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) {
+        const v = new THREE.Vector3(x, y, z).sub(center);
+        halfW = Math.max(halfW, Math.abs(v.dot(right)));
+        halfH = Math.max(halfH, Math.abs(v.dot(up)));
+        halfD = Math.max(halfD, Math.abs(v.dot(forward)));
+      }
+    }
+  }
+
+  const vFov = THREE.MathUtils.degToRad(camera.fov) / Math.max(camera.zoom, 0.01);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+  // 物体沿视线方向有厚度，透视下近端会被放大，退到不裁切的距离
+  const dist = Math.max(halfH / Math.tan(vFov / 2), halfW / Math.tan(hFov / 2)) * 1.18 + halfD * 0.6;
+
+  controls.target.copy(center);
+  camera.position.copy(center).add(dir.multiplyScalar(dist));
+  camera.near = Math.max(0.01, maxDim / 200);
+  camera.far = maxDim * 100;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+
+function loadModelAsync(name) {
+  state.model = name;
+  el.model.value = name;
+  clearScene();
+  el.err.style.display = "none";
+  const url = "models/" + name;
+  return new Promise((resolve, reject) => {
+    const done = (obj) => {
+      onModelLoaded(obj);
+      resolve();
+    };
+    const fail = (e) => {
+      showLoadError();
+      reject(e);
+    };
+    if (name.endsWith(".glb") || name.endsWith(".gltf")) {
+      new GLTFLoader().load(url, (gltf) => done(gltf.scene), undefined, fail);
+    } else {
+      new OBJLoader().load(url, done, undefined, fail);
+    }
+  });
+}
+
+function stampNow() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "_" + pad(d.getHours()) + pad(d.getMinutes());
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+function downloadDataUrl(dataUrl, filename) {
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = filename;
+  a.click();
+}
+
+function downloadText(text, filename) {
+  downloadBlob(new Blob([text], { type: "text/csv;charset=utf-8" }), filename);
+}
+
+function buildParamsCsv(rows) {
+  const head = ["imageId", "model", "view", "mode", "selectedPart", "cameraPos", "cameraTarget",
+    "lowAngle", "highAngle", "lineOpacity", "width", "height"];
+  const lines = [head.join(",")];
+  for (const r of rows) {
+    lines.push(head.map((k) => '"' + String(r[k]).replace(/"/g, '""') + '"').join(","));
+  }
+  return lines.join("\r\n") + "\r\n";
+}
+
+function buildBatchReadme(count) {
+  return [
+    "EX1-Team4 批量导出说明",
+    "",
+    "共 " + count + " 张图，命名格式 模型_视角_模式_选中件.png。",
+    "模型 desk_complex / appliance_complex / mechanical_complex",
+    "视角 front / side / top",
+    "模式 outline / uniform / emphasis / compare",
+    "compare 为并排对照，左栏统一特征边缘，右栏强调选中零件，两栏共用同一相机。",
+    "",
+    "params.csv 逐行记录每张图的相机位置、目标点、阈值、周围件不透明度与输出尺寸，",
+    "按同一份参数可以复现对应图片。",
+    "",
+    "重新生成方式：在项目目录执行 python -m http.server 8000，",
+    "浏览器打开 http://localhost:8000/cartoon_line_viewer.html，点击「导出 36 张对比图」，",
+    "所得压缩包即本目录内容。",
+    ""
+  ].join("\r\n");
+}
+
+function setBatchProgress(done, total, label) {
+  el.batchBarWrap.hidden = false;
+  el.batchText.hidden = false;
+  el.batchBar.style.width = (total ? Math.round((done / total) * 100) : 0) + "%";
+  el.batchText.textContent = label || (done + " / " + total);
+}
+
+async function runBatch() {
+  if (!state.parts.length) return;
+  const prev = { model: state.model, mode: state.mode, selected: state.selected, ratio: renderer.getPixelRatio() };
+  const jobs = [];
+  for (const m of BATCH_MODELS) for (const v of BATCH_VIEWS) for (const mode of BATCH_MODES) jobs.push({ m, v, mode });
+
+  el.batchBtn.disabled = true;
+  el.shot.disabled = true;
+  el.batchBarWrap.hidden = false;
+  el.batchText.hidden = false;
+  setBatchProgress(0, jobs.length, "准备中，共 " + jobs.length + " 张");
+
+  // 输出尺寸固定，保证不同机器出图一致
+  renderer.setPixelRatio(1);
+  renderer.setSize(BATCH_WIDTH, BATCH_HEIGHT, false);
+  updateViewLayout();
+
+  let zip = null;
+  try {
+    const mod = await import("https://fastly.jsdelivr.net/npm/jszip@3.10.1/+esm");
+    zip = new mod.default();
+  } catch (e) {
+    zip = null;
+  }
+
+  const rows = [];
+  const files = [];
+  let done = 0;
+  let failed = 0;
+  let currentModel = null;
+
+  try {
+    for (const job of jobs) {
+      const partName = job.m.parts[job.v.key];
+      try {
+        if (job.m.file !== currentModel) {
+          await loadModelAsync(job.m.file);
+          currentModel = job.m.file;
+        }
+        state.selected = partName;
+        renderList();
+        state.mode = job.mode;
+        el.mode.value = job.mode;
+        updateViewLayout();
+        fitView(job.v.dir, job.v.up);
+        applyMode();
+        renderScene();
+
+        const dataUrl = canvas.toDataURL("image/png");
+        const base = job.m.file.replace(/\.[^.]+$/, "");
+        const imageId = [base, job.v.key, job.mode, partName].join("_");
+        const name = imageId + ".png";
+        files.push({ name, blob: await (await fetch(dataUrl)).blob(), dataUrl });
+        if (BATCH_SINK) {
+          await fetch(BATCH_SINK + "?name=" + encodeURIComponent(name), { method: "POST", body: dataUrl });
+        }
+        rows.push({
+          imageId,
+          model: base,
+          view: job.v.key,
+          mode: job.mode,
+          selectedPart: partName,
+          cameraPos: camera.position.toArray().map((n) => +n.toFixed(4)).join(" "),
+          cameraTarget: controls.target.toArray().map((n) => +n.toFixed(4)).join(" "),
+          lowAngle: state.lowAngle,
+          highAngle: state.highAngle,
+          lineOpacity: CONFIG.neighborOpacity,
+          width: BATCH_WIDTH,
+          height: BATCH_HEIGHT
+        });
+      } catch (err) {
+        failed += 1;
+        console.error("批量导出失败", job, err);
+      }
+      done += 1;
+      setBatchProgress(done, jobs.length, "导出中 " + done + " / " + jobs.length);
+      await new Promise((r) => {
+        requestAnimationFrame(r);
+        // 标签页在后台时 rAF 会被暂停，用定时器兜底，避免批量卡住
+        setTimeout(r, 120);
+      });
+    }
+
+    const tail = failed ? "，失败 " + failed + " 张" : "";
+    if (zip) {
+      for (const f of files) zip.file(f.name, f.blob);
+      zip.file("params.csv", buildParamsCsv(rows));
+      zip.file("README.txt", buildBatchReadme(rows.length));
+      const blob = await zip.generateAsync({ type: "blob" });
+      downloadBlob(blob, "batch_" + jobs.length + "_" + stampNow() + ".zip");
+      setBatchProgress(jobs.length, jobs.length, "完成 " + files.length + " 张，压缩包已下载" + tail);
+    } else {
+      for (const f of files) downloadDataUrl(f.dataUrl, f.name);
+      downloadText(buildParamsCsv(rows), "params.csv");
+      setBatchProgress(jobs.length, jobs.length, "压缩库不可用，已逐张下载 " + files.length + " 张" + tail);
+    }
+  } finally {
+    renderer.setPixelRatio(prev.ratio);
+    renderer.setSize(Math.max(1, canvas.clientWidth), Math.max(1, canvas.clientHeight), false);
+    updateViewLayout();
+    try {
+      if (prev.model !== state.model) await loadModelAsync(prev.model);
+    } catch (e) {
+      /* 恢复失败不影响已导出的图 */
+    }
+    state.mode = prev.mode;
+    el.mode.value = prev.mode;
+    camera.up.set(0, 1, 0);
+    updateViewLayout();
+    if (prev.selected && state.parts.some((p) => p.name === prev.selected)) selectPart(prev.selected);
+    renderList();
+    refreshView();
+    el.batchBtn.disabled = false;
+    el.shot.disabled = false;
+  }
+}
+
+el.batchBtn.addEventListener("click", runBatch);
 
 loadModel("desk_complex.glb");
 </script>
