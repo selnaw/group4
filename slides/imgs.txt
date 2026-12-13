@@ -1,0 +1,17 @@
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p1.png'
+duration 25.50
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p2.png'
+duration 32.20
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p3.png'
+duration 35.54
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p4.png'
+duration 37.18
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p5.png'
+duration 39.33
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p6.png'
+duration 43.01
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p7.png'
+duration 39.58
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p8.png'
+duration 44.56
+file 'C:/Users/wyx04/Doubao/chats/2026-11-24/new-chat/slides/frames/p8.png'

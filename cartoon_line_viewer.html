@@ -27,6 +27,9 @@
     .stats{background:#f7f8fa;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:11.5px;line-height:1.9}
     .stats b{color:var(--accent)}
     .note{margin-top:10px;padding:9px;border-left:3px solid var(--accent);background:#f0f5fe;color:var(--muted);font-size:11.5px;line-height:1.7}
+    .vwbtn{display:flex;align-items:center;justify-content:space-between;gap:6px}
+    .vwtag{font-size:11px;color:var(--muted);font-weight:400}
+    .vwbtn:hover .vwtag{color:var(--accent)}
     main{position:relative;overflow:hidden}
     #canvas{display:block;width:100%;height:100%}
     .compare-labels{position:absolute;inset:0;grid-template-columns:1fr 1fr;pointer-events:none}
@@ -71,13 +74,27 @@
   </section>
 
   <section>
-    <h2>图像建模</h2>
+    <h2>三视图建模</h2>
+    <div class="row">
+      <button id="vwFront" class="vwbtn" style="flex:1">正视<span class="vwtag" id="vwFrontTag">未选</span></button>
+      <button id="vwSide" class="vwbtn" style="flex:1">侧视<span class="vwtag" id="vwSideTag">未选</span></button>
+    </div>
+    <div class="row">
+      <button id="vwTop" class="vwbtn" style="flex:1">俯视<span class="vwtag" id="vwTopTag">未选</span></button>
+      <button id="vwClear" style="flex:1">清空</button>
+    </div>
+    <input id="vwFile" type="file" accept="image/*" hidden />
+    <div class="note" id="vwNote">正视图从正面看、侧视图从右侧看、俯视图从正上方看，三张背景都要纯色，主体要顶到各自画面的四边。三张齐了自动重建。</div>
+  </section>
+
+  <section>
+    <h2>单图（实验）</h2>
     <div class="row">
       <button id="imgPick" style="flex:1">选择图片</button>
       <button id="imgBack" style="flex:1">回到示例</button>
     </div>
     <input id="imgFile" type="file" accept="image/*" hidden />
-    <div class="note" id="imgNote">上传剪影或简笔画，按色块自动切成零件并挤出厚度。轮廓分明的图效果最好，带背景的实景照片容易分不干净。</div>
+    <div class="note" id="imgNote">只有一张图时按色块切分后统一挤出，纵深是猜的，形状会像纸板。要真实三维请用上面的三视图。</div>
   </section>
 
   <section>
@@ -283,6 +300,15 @@ const el = {
   imgBack: document.getElementById("imgBack"),
   imgFile: document.getElementById("imgFile"),
   imgNote: document.getElementById("imgNote"),
+  vwFront: document.getElementById("vwFront"),
+  vwSide: document.getElementById("vwSide"),
+  vwTop: document.getElementById("vwTop"),
+  vwClear: document.getElementById("vwClear"),
+  vwFile: document.getElementById("vwFile"),
+  vwNote: document.getElementById("vwNote"),
+  vwFrontTag: document.getElementById("vwFrontTag"),
+  vwSideTag: document.getElementById("vwSideTag"),
+  vwTopTag: document.getElementById("vwTopTag"),
   err: document.getElementById("err")
 };
 
@@ -1288,6 +1314,447 @@ function ensureImageOption() {
   IMG.option = opt;
   return opt;
 }
+
+// ===== 三视图重建：visual hull，把三个正交投影的掩膜求交集 =====
+// 世界坐标：x 向右、y 向里（纵深）、z 向上。三张图统一用「主体 bbox」归一化到 0..1
+const HULL = {
+  res: 40,
+  targetSize: 4.2,
+  views: { front: null, side: null, top: null },
+  items: null,
+  debug: []
+};
+
+// 把一张图拆成「前景掩膜 + 按颜色分的连通块」，坐标以整张图为基准
+function analyzeImage(img, maxSide) {
+  const nw = img.naturalWidth || img.width;
+  const nh = img.naturalHeight || img.height;
+  const scale = Math.min(1, maxSide / Math.max(nw, nh));
+  const w = Math.max(8, Math.round(nw * scale));
+  const h = Math.max(8, Math.round(nh * scale));
+
+  const cv = document.createElement("canvas");
+  cv.width = w;
+  cv.height = h;
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  const samples = [[], [], []];
+  for (const [x0, y0] of [[0, 0], [w - 10, 0], [0, h - 10], [w - 10, h - 10]]) {
+    for (let y = y0; y < y0 + 10; y++) {
+      for (let x = x0; x < x0 + 10; x++) {
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const p = (y * w + x) * 4;
+        samples[0].push(data[p]);
+        samples[1].push(data[p + 1]);
+        samples[2].push(data[p + 2]);
+      }
+    }
+  }
+  const bg = samples.map(medianOf);
+
+  const total = w * h;
+  const mask = new Uint8Array(total);
+  let fg = 0;
+  for (let p = 0, i = 0; i < total; i++, p += 4) {
+    const md = Math.max(
+      Math.abs(data[p] - bg[0]),
+      Math.abs(data[p + 1] - bg[1]),
+      Math.abs(data[p + 2] - bg[2])
+    );
+    if (md > 16) {
+      mask[i] = 1;
+      fg++;
+    }
+  }
+  if (fg < total * 0.01) throw new Error("有一张图几乎是纯色，没找到主体");
+  if (fg > total * 0.92) throw new Error("有一张图整张都判成主体，背景要纯色");
+
+  const tint = new Int32Array(total);
+  for (let p = 0, i = 0; i < total; i++, p += 4) {
+    tint[i] = (data[p] >> 5) * 64 + (data[p + 1] >> 5) * 8 + (data[p + 2] >> 5);
+  }
+  const label = new Int32Array(total).fill(-1);
+  const all = [];
+  const stack = [];
+  for (let i = 0; i < total; i++) {
+    if (!mask[i] || label[i] >= 0) continue;
+    const id = all.length;
+    const r = { id, minX: w, minY: h, maxX: 0, maxY: 0, area: 0, sr: 0, sg: 0, sb: 0, seed: i };
+    stack.push(i);
+    label[i] = id;
+    while (stack.length) {
+      const p = stack.pop();
+      const x = p % w;
+      const y = (p - x) / w;
+      r.area++;
+      if (x < r.minX) r.minX = x;
+      if (x > r.maxX) r.maxX = x;
+      if (y < r.minY) r.minY = y;
+      if (y > r.maxY) r.maxY = y;
+      const q = p * 4;
+      r.sr += data[q];
+      r.sg += data[q + 1];
+      r.sb += data[q + 2];
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const n = ny * w + nx;
+          if (mask[n] && label[n] < 0 && tint[n] === tint[p]) {
+            label[n] = id;
+            stack.push(n);
+          }
+        }
+      }
+    }
+    all.push(r);
+  }
+
+  const regions = all.filter((r) => r.area >= Math.max(40, total * 0.0006));
+  const box = { minX: w, minY: h, maxX: 0, maxY: 0 };
+  for (let i = 0; i < total; i++) {
+    if (!mask[i]) continue;
+    const x = i % w;
+    const y = (i - x) / w;
+    if (x < box.minX) box.minX = x;
+    if (x > box.maxX) box.maxX = x;
+    if (y < box.minY) box.minY = y;
+    if (y > box.maxY) box.maxY = y;
+  }
+  return { w, h, mask, label, regions, box };
+}
+
+// 在视图里按 bbox 归一化坐标 (u,v) 取样，返回零件 id，背景返回 -1
+function sampleView(A, u, v) {
+  const bw = A.box.maxX - A.box.minX + 1;
+  const bh = A.box.maxY - A.box.minY + 1;
+  let x = Math.floor(A.box.minX + u * bw);
+  let y = Math.floor(A.box.minY + v * bh);
+  if (x < A.box.minX) x = A.box.minX;
+  if (x > A.box.maxX) x = A.box.maxX;
+  if (y < A.box.minY) y = A.box.minY;
+  if (y > A.box.maxY) y = A.box.maxY;
+  const p = y * A.w + x;
+  return A.mask[p] ? A.label[p] : -1;
+}
+
+// 体素 -> 面片。同零件内部不产面，共面相邻格合并成矩形，避免面数爆炸
+function facesFromVoxels(vox, nx, ny, nz) {
+  const dims = [nx, ny, nz];
+  const buckets = new Map();
+  const mask = new Int32Array(Math.max(nx * ny, ny * nz, nz * nx));
+
+  const get = (c) => vox[(c[2] * ny + c[1]) * nx + c[0]];
+
+  for (let axis = 0; axis < 3; axis++) {
+    const u = (axis + 1) % 3;
+    const v = (axis + 2) % 3;
+    const nu = dims[u];
+    const nv = dims[v];
+    const ns = dims[axis];
+    for (let dir = -1; dir <= 1; dir += 2) {
+      for (let s = 0; s < ns; s++) {
+        mask.fill(0, 0, nu * nv);
+        let any = false;
+        const c = [0, 0, 0];
+        for (let b = 0; b < nv; b++) {
+          for (let a = 0; a < nu; a++) {
+            c[axis] = s;
+            c[u] = a;
+            c[v] = b;
+            const cur = get(c);
+            if (!cur) continue;
+            const s2 = s + dir;
+            let nb = 0;
+            if (s2 >= 0 && s2 < ns) {
+              c[axis] = s2;
+              nb = get(c);
+            }
+            if (nb === cur) continue;
+            mask[b * nu + a] = cur;
+            any = true;
+          }
+        }
+        if (!any) continue;
+
+        for (let b = 0; b < nv; b++) {
+          let a = 0;
+          while (a < nu) {
+            const id = mask[b * nu + a];
+            if (!id) {
+              a++;
+              continue;
+            }
+            let w = 1;
+            while (a + w < nu && mask[b * nu + a + w] === id) w++;
+            let h = 1;
+            outer: while (b + h < nv) {
+              for (let k = 0; k < w; k++) {
+                if (mask[(b + h) * nu + a + k] !== id) break outer;
+              }
+              h++;
+            }
+            for (let k = 0; k < h; k++) {
+              for (let j = 0; j < w; j++) mask[(b + k) * nu + a + j] = 0;
+            }
+            pushQuad(buckets, id, axis, dir, s, a, b, w, h);
+            a += w;
+          }
+        }
+      }
+    }
+  }
+  return buckets;
+}
+
+// 网格轴 (x,y,z) 换成 three 的 (x, z, y)，y 轴朝上
+const HULL_AXIS_MAP = [0, 2, 1];
+
+function pushQuad(buckets, id, axis, dir, s, a, b, w, h) {
+  const plane = dir > 0 ? s + 1 : s;
+  const ua = (axis + 1) % 3;
+  const va = (axis + 2) % 3;
+  const rawCorners = [[a, b], [a + w, b], [a + w, b + h], [a, b + h]];
+  const pts = rawCorners.map(([ca, cb]) => {
+    const g = [0, 0, 0];
+    g[axis] = plane;
+    g[ua] = ca;
+    g[va] = cb;
+    return [g[0], g[2], g[1]];
+  });
+
+  const e1 = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]];
+  const e2 = [pts[2][0] - pts[0][0], pts[2][1] - pts[0][1], pts[2][2] - pts[0][2]];
+  const nrm = [
+    e1[1] * e2[2] - e1[2] * e2[1],
+    e1[2] * e2[0] - e1[0] * e2[2],
+    e1[0] * e2[1] - e1[1] * e2[0]
+  ];
+  const want = [0, 0, 0];
+  want[HULL_AXIS_MAP[axis]] = dir;
+  const dot = nrm[0] * want[0] + nrm[1] * want[1] + nrm[2] * want[2];
+  if (dot < 0) {
+    pts.reverse();
+  }
+
+  let bucket = buckets.get(id);
+  if (!bucket) {
+    bucket = { pos: [], idx: [], quads: 0 };
+    buckets.set(id, bucket);
+  }
+  const base = bucket.pos.length / 3;
+  for (const p of pts) bucket.pos.push(p[0], p[1], p[2]);
+  bucket.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  bucket.quads++;
+}
+
+function buildHullItems(frontImg, sideImg, topImg) {
+  const F = analyzeImage(frontImg, 560);
+  const S = analyzeImage(sideImg, 560);
+  const T = analyzeImage(topImg, 560);
+  HULL.debug = [];
+
+  const fw = F.box.maxX - F.box.minX + 1;
+  const fh = F.box.maxY - F.box.minY + 1;
+  const sw = S.box.maxX - S.box.minX + 1;
+  const sh = S.box.maxY - S.box.minY + 1;
+  const tw = T.box.maxX - T.box.minX + 1;
+  const th = T.box.maxY - T.box.minY + 1;
+
+  // 高度固定为 1，宽和高按正视图形状定，纵深按侧视图形状定
+  const spanZ = 1;
+  const spanX = Math.max(0.2, fw / fh);
+  const spanY = Math.max(0.2, sw / sh);
+  const topRatio = tw / th;
+  const fuseRatio = spanX / spanY;
+  let warn = "";
+  if (Math.abs(topRatio - fuseRatio) / Math.max(fuseRatio, 1e-6) > 0.35) {
+    warn = "俯视图的宽深比 " + topRatio.toFixed(2) + " 和正侧视图算出的 " + fuseRatio.toFixed(2) + " 差得比较多，模型可能被拉伸。";
+  }
+
+  const maxSpan = Math.max(spanX, spanY, spanZ);
+  const cell = maxSpan / HULL.res;
+  const nx = Math.max(6, Math.round(spanX / cell));
+  const ny = Math.max(6, Math.round(spanY / cell));
+  const nz = Math.max(6, Math.round(spanZ / cell));
+
+  const vox = new Int32Array(nx * ny * nz);
+  const sideCol = new Int32Array(ny);
+  let filled = 0;
+
+  for (let iz = 0; iz < nz; iz++) {
+    const z = (iz + 0.5) / nz;
+    const fv = 1 - z;
+    for (let iy = 0; iy < ny; iy++) {
+      const y = (iy + 0.5) / ny;
+      // 侧视图从 +x 方向看，画面右边是 +y（后方）
+      sideCol[iy] = sampleView(S, y, fv);
+    }
+    for (let ix = 0; ix < nx; ix++) {
+      const x = (ix + 0.5) / nx;
+      const pid = sampleView(F, x, fv);
+      if (pid < 0) continue;
+      for (let iy = 0; iy < ny; iy++) {
+        if (sideCol[iy] < 0) continue;
+        const y = (iy + 0.5) / ny;
+        if (sampleView(T, x, 1 - y) < 0) continue;
+        vox[(iz * ny + iy) * nx + ix] = pid + 1;
+        filled++;
+      }
+    }
+  }
+
+  if (filled < nx * ny * nz * 0.002) {
+    throw new Error("三个视图基本没有公共部分，检查三张图是不是同一件东西、方向是否对");
+  }
+
+  // 同一个正视图色块可能投出两块不相连的实体（比如左右两面各一条腿），
+  // 再按体素连通性拆一次，保证一个零件就是一块能单独拿走的实体
+  const partOf = new Int32Array(vox.length); // 新零件号
+  const regionOf = [];                        // 新零件号 -> 正视图 region id
+  const vol = [];
+  const queue = [];
+  for (let i = 0; i < vox.length; i++) {
+    if (!vox[i] || partOf[i]) continue;
+    const rid = vox[i];
+    const nid = regionOf.length + 1;
+    regionOf.push(rid - 1);
+    let count = 0;
+    partOf[i] = nid;
+    queue.push(i);
+    while (queue.length) {
+      const p = queue.pop();
+      count++;
+      const px = p % nx;
+      const py = Math.floor(p / nx) % ny;
+      const pz = Math.floor(p / (nx * ny));
+      const push = (q) => {
+        if (vox[q] === rid && !partOf[q]) {
+          partOf[q] = nid;
+          queue.push(q);
+        }
+      };
+      if (px > 0) push(p - 1);
+      if (px < nx - 1) push(p + 1);
+      if (py > 0) push(p - nx);
+      if (py < ny - 1) push(p + nx);
+      if (pz > 0) push(p - nx * ny);
+      if (pz < nz - 1) push(p + nx * ny);
+    }
+    vol.push(count);
+  }
+
+  const minVol = Math.max(6, filled * 0.002);
+  for (let i = 0; i < partOf.length; i++) {
+    if (partOf[i] && vol[partOf[i] - 1] < minVol) partOf[i] = 0;
+  }
+
+  const buckets = facesFromVoxels(partOf, nx, ny, nz);
+
+  // 整体落地居中，缩放到项目统一尺寸
+  const cx = (nx * cell) / 2;
+  const cy = (nz * cell) / 2;
+  const scale = HULL.targetSize / Math.max(nx * cell, ny * cell, nz * cell);
+
+  const parts = [];
+  for (const [id, b] of buckets) {
+    if (b.quads < 2) continue;
+    parts.push({ id, b, volume: vol[id - 1] || 0 });
+  }
+  parts.sort((p, q) => q.volume - p.volume);
+
+  const items = [];
+  parts.forEach((p, i) => {
+    const arr = new Float32Array(p.b.pos.length);
+    for (let k = 0; k < p.b.pos.length; k += 3) {
+      arr[k] = (p.b.pos[k] * cell - cx) * scale;
+      arr[k + 1] = (p.b.pos[k + 1] * cell) * scale;
+      arr[k + 2] = (p.b.pos[k + 2] * cell - cy) * scale;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(arr, 3));
+    geo.setIndex(p.b.idx);
+    geo.computeVertexNormals();
+
+    const reg = F.regions.find((r) => r.id === regionOf[p.id - 1]);
+    let tint = null;
+    if (reg) {
+      const c = new THREE.Color(reg.sr / reg.area / 255, reg.sg / reg.area / 255, reg.sb / reg.area / 255);
+      const hsl = { h: 0, s: 0, l: 0 };
+      c.getHSL(hsl);
+      if (hsl.s >= 0.2 && hsl.l > 0.22 && hsl.l < 0.9) {
+        tint = new THREE.Color().setHSL(hsl.h, Math.min(0.55, Math.max(0.2, hsl.s)), 0.66);
+      }
+    }
+    items.push({ name: "Part_" + String(i + 1).padStart(2, "0"), geo, color: tint });
+  });
+
+  HULL.debug.push(
+    "grid " + nx + "x" + ny + "x" + nz,
+    "voxels " + filled,
+    "parts " + items.length,
+    "quads " + items.reduce((s, it) => s + (it.geo.index.count / 6), 0)
+  );
+  if (warn) HULL.debug.push(warn);
+  return items;
+}
+
+async function rebuildFromViews() {
+  const V = HULL.views;
+  if (!V.front || !V.side || !V.top) return;
+  el.vwNote.textContent = "重建中…";
+  try {
+    const imgs = await Promise.all([loadImageFile(V.front), loadImageFile(V.side), loadImageFile(V.top)]);
+    const t0 = performance.now();
+    const items = buildHullItems(imgs[0], imgs[1], imgs[2]);
+    if (!items.length) throw new Error("没生成出零件");
+    HULL.items = items;
+    ensureImageOption();
+    IMG.items = null;
+    state.model = "__image__";
+    el.model.value = "__image__";
+    el.err.style.display = "none";
+    buildPartsFromItems(items);
+    const ms = Math.round(performance.now() - t0);
+    document.body.dataset.hullDebug = HULL.debug.join(" / ");
+    el.vwNote.textContent = "已按三视图重建 " + items.length + " 个零件，用时 " + ms + " ms。" + (HULL.debug[3] || "");
+  } catch (err) {
+    console.error(err);
+    el.vwNote.textContent = "重建失败：" + (err && err.message ? err.message : "未知错误");
+  }
+}
+
+function setViewSlot(kind, file) {
+  HULL.views[kind] = file;
+  const tag = { front: el.vwFrontTag, side: el.vwSideTag, top: el.vwTopTag }[kind];
+  tag.textContent = file ? "✓" : "未选";
+  if (HULL.views.front && HULL.views.side && HULL.views.top) rebuildFromViews();
+}
+
+[["front", el.vwFront], ["side", el.vwSide], ["top", el.vwTop]].forEach(([kind, btn]) => {
+  btn.addEventListener("click", () => {
+    el.vwFile.dataset.view = kind;
+    el.vwFile.click();
+  });
+});
+el.vwFile.addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  if (file) setViewSlot(el.vwFile.dataset.view || "front", file);
+  e.target.value = "";
+});
+el.vwClear.addEventListener("click", () => {
+  HULL.views = { front: null, side: null, top: null };
+  el.vwFrontTag.textContent = "未选";
+  el.vwSideTag.textContent = "未选";
+  el.vwTopTag.textContent = "未选";
+  el.vwNote.textContent = "已清空，重新选三张图。";
+});
 
 async function handleImagePick(file) {
   if (!file) return;
