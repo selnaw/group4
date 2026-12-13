@@ -103,12 +103,16 @@
 | 区域 | 主要内容 |
 | --- | --- |
 | 顶部标识 | 项目名、团队编号、一句话说明当前规则 |
-| 模型选择 | 书桌、简易家具、圆角家电三个下拉项 |
+| 模型选择 | 书桌、家电、齿轮箱三个内置模型，选过图后追加「图像模型」一项 |
 | 渲染模式 | 纯轮廓 / 统一特征边 / 强调选中件 / 并排对照 |
+| 三视图建模 | 正视、侧视、俯视三个上传位，三张齐了自动重建；清空可重来 |
+| 单图（实验） | 一张图按色块挤出，纵深靠猜，仅作对照 |
 | 零件列表 | 按节点名生成按钮，当前选中项高亮 |
 | 阈值面板 | 低阈值滑块 5° 到 60°，高阈值滑块 30° 到 120° |
+| 零件取放 | 拉出选中件、全部复位，也可在模型上按住选中件直接拖 |
+| 动画与演示 | 聚焦、拆解、自动旋转 |
 | 状态面板 | 零件数、三角面、低阈值边段、高阈值边段 |
-| 导出 | 当前视角 PNG |
+| 导出 | 当前视角 PNG，批量导出多角度图 |
 | 画布 | 三维视图，左下角操作提示，加载失败时覆盖错误说明 |
 
 并排模式在同一画布内用同一台相机绘制两个视口，左侧显示统一特征边缘，右侧强调选中零件。两侧的旋转、缩放和平移同步，点击任意一侧均可选中零件。导出 PNG 时将左右画面存为同一张图。
@@ -244,23 +248,36 @@ Metrics {
 
 ```
 new-chat/
-├── cartoon_line_viewer.html      查看器主程序
+├── cartoon_line_viewer.html      查看器主程序（单文件，含全部前端功能）
 ├── core/
 │   ├── edgeClassify.js           边的邻接关系、折痕、边界与外轮廓
 │   └── edgeLines.js              线段几何、线材质与深度设置
 ├── models/
-│   ├── desk_complex.glb          主模型，20 零件
-│   ├── desk_complex.blend        源文件，可继续改
+│   ├── desk_complex.glb          书桌，20 零件
+│   ├── appliance_complex.glb     家电，7 零件
+│   ├── mechanical_complex.glb    齿轮箱，9 零件
+│   ├── desk_complex.blend        书桌源文件，可继续改
 │   ├── furniture.obj             简易家具，8 零件
 │   ├── appliance.obj             圆角家电，4 零件
 │   └── desk_preview.png          渲染预览
+├── test_images/
+│   ├── 01_椅子.png ～ 06_反例_渐变背景会失败.png   单图挤出的测试素材
+│   └── 3view/                    三视图测试素材（front / side / top）
 ├── tools/
 │   ├── build_desk.py             用 bpy 重建书桌
 │   ├── make_models.py            生成简易家具与家电
 │   ├── render_preview.py         渲染预览图
-│   └── inspect_blend.py          检查物体名与面数
+│   ├── inspect_blend.py          检查物体名与面数
+│   ├── make_test_images.py       生成单图测试素材
+│   ├── make_three_views.py       生成三视图测试素材
+│   ├── make_demo_overlay.py      演示视频版式与卡片
+│   ├── make_voice_edge.py        演示视频旁白合成
+│   ├── render_demo.ps1           演示视频最终合成
+│   └── recv_server.py            浏览器录屏落盘的本地接收服务
 ├── experiments/                  批量图与参数表（F11 已建，见 experiments/figures/README.txt）
-├── docs/                         报告、slides、截图
+├── docs/                         说明文档、截图、slides
+│   ├── viewer_shots/             各功能验收截图
+│   └── F21_三视图重建说明.md      三视图重建的算法与实测
 └── README.md
 ```
 
