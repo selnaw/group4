@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-建机械装配体 mechanical_complex（8 个命名零件，尖角为主、遮挡复杂），输出 blend + glb。
+建机械装配体 mechanical_complex（9 个命名零件，尖角为主、遮挡复杂），输出 blend + glb。
 运行：blender --background --python tools/build_mechanical.py
 """
 import bpy
@@ -74,8 +74,10 @@ def main():
     parts.append(add_box("Side_Plate_L", (-0.140, 0.0, 0.110), (0.020, 0.200, 0.180), "plate"))
     parts.append(add_box("Side_Plate_R", (0.140, 0.0, 0.110), (0.020, 0.200, 0.180), "plate"))
 
-    # 主轴：沿 X 贯穿两块侧板
-    parts.append(add_cyl("Shaft_Main", (0.0, 0.0, 0.110), 0.014, 0.300, "X", 20, "steel"))
+    # 左端比侧板外表面 x = -0.150 m 伸出 2 mm，消除共面条纹。右端仍在端盖内。
+    left, right = -0.152, 0.150
+    parts.append(add_cyl("Shaft_Main", ((left + right) / 2, 0.0, 0.110),
+                         0.014, right - left, "X", 20, "steel"))
 
     # 大齿轮：16 边形近似齿形，位于左侧内部
     parts.append(add_cyl("Gear_Large", (-0.045, 0.0, 0.110), 0.072, 0.028, "X", 16, "brass"))
