@@ -1,0 +1,6 @@
+mode,pane,count,validRetention,meanRetention,meanOffTargetPixels,meanOffTargetWeighted
+outline,full,9,9,0.829206,5333.22,5333.22
+uniform,full,9,9,1.0,7936.89,7936.89
+emphasis,full,9,9,1.0,7388.11,2886.35
+compare,left,9,9,1.0,6212.78,6212.78
+compare,right,9,9,1.0,5745.44,2227.04

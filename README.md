@@ -72,7 +72,6 @@
 | F12 | 边缘稳定化 | 视角变化时抑制边缘闪烁，避免动画里线条抖动 |
 | F13 | 视角自适应阈值 | 按零件屏幕尺寸调整阈值，远处小零件不至于全糊 |
 | F14 | 图例与快捷键 | 颜色与透明度图例、模式快捷键、选中件聚焦快捷键 |
-| F15 | 移动端触控 | 单指旋转双指缩放，触屏也能点选 |
 | F19 | 零件取放 | 后期追加编号。按住选中零件可直接拖出，也可点按钮沿零件朝外方向自动弹出，再点收回，用于分步讲解拆装顺序 |
 | F20 | 动画与演示 | 后期追加编号。选中切换有颜色过渡，相机可平滑聚焦到选中件，一键把整机拆成爆炸图，支持整机自动旋转。统一 rAF 加定时器双路驱动 |
 | F21 | 三视图建模 | 后期追加编号。上传正视、侧视、俯视三张图，前端用 visual hull 求三个投影的交集还原真实三维形状，再按正视图的颜色分零件，网格用贪心合并压到几十个面 |
@@ -117,6 +116,17 @@
 | 画布 | 三维视图，左下角操作提示，加载失败时覆盖错误说明 |
 
 并排模式在同一画布内用同一台相机绘制两个视口，左侧显示统一特征边缘，右侧强调选中零件。两侧的旋转、缩放和平移同步，点击任意一侧均可选中零件。导出 PNG 时将左右画面存为同一张图。
+
+### 一条命令复现实验
+
+在包含 `cartoon_line_viewer.html` 的目录执行。首次使用需要 Python 3.10+、Chrome 和能访问 Three.js CDN 的网络。
+
+```powershell
+python -m pip install -r tools/requirements-experiment.txt
+python tools/run_experiment.py
+```
+
+第二行会重新生成 [36 张图和参数表](experiments/figures/params.csv)、目标遮罩、[逐图指标](experiments/figures/metrics.csv)、[统计汇总](experiments/figures/summary.csv)和[对比图表](experiments/figures/charts/summary.png)。只复算仓库中的测量数据可离线运行 `python tools/metrics.py`。自选模型、视角、模式和阈值的示例见[实验说明](docs/F11_批量导出说明.md)。
 
 ### 模型切换与批量导出
 
@@ -178,7 +188,7 @@
 
 - 拖动任一已选件超过 6 像素，整组等距移动。点击「拉出选中件」让各件沿各自方向移出。若已有选中件移出，再点会收回所选零件。「聚焦选中件」按整组当前位置取景。
 - 当前视角 PNG 文件名按列表顺序用 `+` 连接零件名，未选时记为 `none`。名称组合过长时改用从 1 开始的列表序号和区间。
-- F11 批量出图始终用预设单选、两级强调和面板记录的手动阈值。要复现原实验，请先确认批量导出区显示 25° / 76°。导出后恢复交互视图。
+- F11 网页按钮使用预设单选、两级强调和面板记录的手动阈值。要复现原实验，请先确认批量导出区显示 25° / 76°。导出后恢复交互视图。
 
 **复测**　家电切到强调模式，单击 `Lid_01`，再按住 Ctrl 点击 `Knob_01`。列表应显示已选 2 件、相邻 1 件（`Body`）。切换两级和三级观察机身，试着拖动盖子、聚焦整组、清空选择。
 
@@ -258,17 +268,27 @@ Gear_Large  Gear_Small  Bracket_Arm  Arm_Post  End_Cap
 
 ```js
 RenderParams {
-  model:        "desk_complex" | "furniture" | "appliance" | "mechanical",
+  imageId:      string,
+  model:        "desk_complex" | "appliance_complex" | "mechanical_complex",
   mode:         "outline" | "uniform" | "emphasis" | "compare",
   selectedPart: string | null,
-  view:         "front" | "side" | "top" | "close",
+  view:         "front" | "side" | "top",  // top 为斜俯视
   cameraPos:    [x, y, z],
   cameraTarget: [x, y, z],
   lowAngle:     number,   // 度
   highAngle:    number,   // 度
   lineOpacity:  number,   // 周围件线条不透明度，默认 0.32
   width:        number,   // 输出像素宽
-  height:       number
+  height:       number,
+  cameraUp:     [x, y, z],
+  fov:          number,
+  zoom:         number,
+  paneWidth:    number,   // 单图 1600，并排每栏 800
+  near:         number,
+  far:          number,
+  silhouetteWidth: number,
+  creaseWidth:  number,
+  boundaryWidth: number
 }
 ```
 
@@ -277,15 +297,25 @@ RenderParams {
 ```js
 Metrics {
   imageId:            string,   // 模型_视角_模式_选中件
+  model:              string,
+  view:               string,
+  mode:               string,
+  pane:               "full" | "left" | "right",
+  selectedPart:       string,
   targetVisibleEdges: number,   // 目标零件可见边段数
   uniformEdges:       number,   // 同零件在统一模式下的边段数
-  retention:          number,   // targetVisibleEdges / uniformEdges
+  retention:          number | null,   // targetVisibleEdges / uniformEdges
   offTargetPixels:    number,   // 目标遮罩之外被画上线的像素数
   offTargetWeighted:  number,   // 上述像素的不透明度加权和
+  maskPixels:         number,   // 统一模式的可见目标区域（含线条）
   clickAccuracy:      number | null,   // 被试实验用
   clickTimeMs:        number | null
 }
 ```
+
+单图以同一取景的统一模式为基准，并排右栏以同图左栏为基准。36 图共 45 条记录，主键为 `imageId + pane`。同一取景共用目标遮罩。分母为 0 时留存率留空，被试数据未收集时点击字段留空。
+
+**固定参数结果**　按 3 模型 × 3 视角等权计算，单图强调模式的目标可见边段留存率为 100%。相较统一模式，目标外有线像素均值从 7936.89 降到 7388.11（下降 6.91%），不透明度加权均值从 7936.89 降到 2886.35（下降 63.63%）。两模式对目标都使用低阈值，留存率用于检查渲染行为。识别准确率与耗时仍需被试实验验证。
 
 ### 7.4 文件与目录
 
@@ -308,6 +338,8 @@ new-chat/
 │   └── 3view/                    三视图测试素材（front / side / top）
 ├── tools/
 │   ├── build_desk.py             用 bpy 重建书桌
+│   ├── run_experiment.py         批量出图、记录参数并调用指标脚本
+│   ├── metrics.py                离线复算、生成遮罩、指标表和图表
 │   ├── make_models.py            生成简易家具与家电
 │   ├── render_preview.py         渲染预览图
 │   ├── inspect_blend.py          检查物体名与面数
@@ -354,7 +386,8 @@ GLB / OBJ 加载
 | `ui/panel.js` | 模型、模式、阈值、图例 | 在单文件里 |
 | `ui/partList.js` | 零件列表与高亮 | 在单文件里 |
 | `export/png.js` | 单张导出与参数记录 | 已有基础版 |
-| `export/batch.js` | 参数数组批量导出 | P1 |
+| `window.exportExperiment` | 按模型、视角、模式数组批量导出 | 已在查看器中实现 |
+| `experiments/measure.js` | 通过深度测试输出可见目标边段编号与线条覆盖图 | 实验脚本按需加载 |
 
 ### 8.3 技术栈
 
@@ -365,7 +398,7 @@ GLB / OBJ 加载
 | 建模 | Blender 5.0.1 | 安装路径 `D:\blender\blender.exe` |
 | 脚本 | Python 3.13 + bpy | 批量建模、改名、导出、渲染预览 |
 | 本地服务 | `python -m http.server` | 必须走 HTTP，file:// 会因 CORS 读不到模型 |
-| 批量截图 | Playwright（P1） | 按参数数组驱动页面并截图 |
+| 批量截图 | Python + Playwright | 调用查看器批量接口导出原始 PNG |
 | 数据 | CSV / JSON | 参数表、指标表、被试数据 |
 | 版本管理 | Git + GitHub 仓库 | 分支与提交规范见第九章 |
 
@@ -587,13 +620,26 @@ classifyEdges(geometry, angleDeg, cameraPosition?) -> {
 | T10 性能检查 | 查看器改为按需重绘。本机 1600 × 1000 画布下，20 零件书桌连续旋转的单视图和并排视图均约 165 FPS（应用提交帧率），静止 2 秒的重绘次数从 330 次降到 0。详见 [渲染性能验收](docs/渲染性能验收.md)。 |
 | F5、F19、F20 移动零件外轮廓 | 修复取放和拆解后使用原位置判定轮廓导致的断线。三个 GLB 和三视图样例均复测了拆解、旋转、并排和复位。 |
 | F11 批量导出 | 查看器左侧新增批量导出区，一键输出 3 模型 × 3 视角 × 4 模式共 36 张 1600 × 1000 图，打包为 zip，内含 `params.csv` 与说明文件。本轮已实际跑通并落盘到 `experiments/figures/`，每张按 7.2 结构记录相机、阈值、画幅，imageId 与 7.3 同口径。操作与字段说明见 [批量导出说明](docs/F11_批量导出说明.md)。 |
+| T14–T18 实验复现与指标 | 已支持按参数筛选和一条命令重跑。配套 36 行参数、45 份测量图、18 张目标遮罩、逐图指标和汇总图表。统计口径见 7.3。 |
 | F19 零件取放 | 查看器左侧新增零件取放区。按住已选中的零件可直接拖出，松手停在当前位置；点「拉出选中件」按整机尺寸归一的朝外方向自动弹出，再点一次收回；「全部复位」一次归位。拖动时临时关闭相机控制，屏幕像素按相机距离与 FOV 换算成世界单位，位移按整机最大边 0.8 倍封顶。并排对照下两栏同步位移，批量导出会保留当前零件位置。实现在 `cartoon_line_viewer.html` 的 pull 段，操作与设计说明见 [零件取放说明](docs/F19_零件取放说明.md)。 |
 | F20 动画与演示 | 新增动画与演示区。选中切换时全部零件填充色 260 毫秒渐变；「聚焦选中件」把相机按零件包围盒平滑推近，再点回全景；「拆解演示」按从外到内顺序依次弹开全部零件并同步把相机后退 30%，再点收回；「自动旋转」绕竖直轴自转，停止即恢复按需重绘。四处动画统一走 rAF 加 setTimeout 双路驱动，后台标签页也能走完。并排模式下不做颜色过渡，避免两栏覆盖表互冲。操作与实现说明见 [动画与演示说明](docs/F20_动画与演示说明.md)。 |
 | F21 三视图建模 | 左侧新增三视图建模区。上传正视、侧视、俯视三张图后自动重建：先用四角中位色判背景得到每张图的掩膜，再按正视图的宽高比定 x:z、侧视图定 y:z 建出 40 格体素网格，逐个体素投影到三个视图取交集（visual hull）还原出带真实纵深的实体；零件归属取自正视图的颜色分区，同一分区内若不相连（比如左右各一条腿）再按体素连通性拆开；最后只保留暴露面，用贪心合并把相邻共面格子并成大矩形，面数从几千压到几十。生成的零件走和 glb 模型完全相同的 `buildPart` 管线，零件树、选中高亮、取放、拆解、并排对照全部直接可用。一张 600×700 的椅子三视图实测 293 毫秒出 6 个零件、36 个面。单图挤出保留在「单图（实验）」里，纵深是猜的，仅作对照。说明见 [三视图重建说明](docs/F21_三视图重建说明.md)。 |
 
 实验说明：批量出图保留原手动参数。家电在 76° 下强折痕为 0，交互查看时可用模型推荐或自适应。批量导出的 top 视角仍为斜俯视，正上方俯视时桌面会把内部结构全部挡住。
 
-待完成：指标脚本与指标表、被试实验与数据、报告与 slides。
+待完成：被试实验与数据、报告与 slides。
+
+### 书桌板件接缝复验
+
+原书架的顶板与立板重叠 10 mm，背板与侧板重叠 18 mm。同向外表面占据同一平面，旋转时深度测试交替显示两块板的颜色（Z-fighting）。关闭全部描边也能复现。
+
+[建模脚本](tools/build_desk.py)现按桌面、顶板底面和背板内侧定位立板。抽屉盒体止于后板内侧，横撑止于桌腿内侧。生成时检查轴对齐板件是否存在同向面重叠，允许相对的面贴合。使用 Blender Python 5.1.2 重新导出 [源文件](models/desk_complex.blend)和 [GLB](models/desk_complex.glb)，保留 20 个零件的名称、顺序和 240 个三角面。同向面重叠的零件对从 12 对降至 0 对。
+
+| 修复前 | 修复后 |
+| --- | --- |
+| ![顶板下方及竖向接缝混色](docs/viewer_shots/desk_joint_before.png) | ![板件贴合后接缝稳定](docs/viewer_shots/desk_joint_after.png) |
+
+复测时选择书桌，放大书架背面与侧板交界的上角，从空白处拖动旋转。切到并排对照，再关闭三类边检查填充色。Chrome 中左右各取 21 个角度，检查统一、强调和并排两栏。修复后，顶板和背板接缝带内的采样点均与对应板件的参考颜色一致。第 7.3 节及实验归档已使用更新后的书桌重跑。
 
 ### T09 实际模型遮挡复验
 

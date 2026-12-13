@@ -360,7 +360,7 @@ const el = {
   err: document.getElementById("err")
 };
 
-const edgeStyles = {};
+let edgeStyles = {};
 for (const type of ["silhouette", "crease", "boundary"]) {
   edgeStyles[type] = {
     full: createLineStyle(CONFIG.lineColor),
@@ -2290,12 +2290,13 @@ function downloadText(text, filename) {
 
 function buildParamsCsv(rows) {
   const head = ["imageId", "model", "view", "mode", "selectedPart", "cameraPos", "cameraTarget",
-    "lowAngle", "highAngle", "lineOpacity", "width", "height"];
+    "lowAngle", "highAngle", "lineOpacity", "width", "height", "cameraUp", "fov", "zoom",
+    "paneWidth", "near", "far", "silhouetteWidth", "creaseWidth", "boundaryWidth"];
   const lines = [head.join(",")];
   for (const r of rows) {
     lines.push(head.map((k) => '"' + String(r[k]).replace(/"/g, '""') + '"').join(","));
   }
-  return lines.join("\r\n") + "\r\n";
+  return lines.join("\n") + "\n";
 }
 
 function buildBatchReadme(count) {
@@ -2304,7 +2305,7 @@ function buildBatchReadme(count) {
     "",
     "共 " + count + " 张图，命名格式 模型_视角_模式_选中件.png。",
     "模型 desk_complex / appliance_complex / mechanical_complex",
-    "视角 front / side / top",
+    "视角 front / side / top（斜俯视）",
     "模式 outline / uniform / emphasis / compare",
     "compare 为并排对照，左栏统一特征边缘，右栏强调选中零件，两栏共用同一相机。",
     "",
@@ -2313,7 +2314,7 @@ function buildBatchReadme(count) {
     "",
     "重新生成方式：在项目目录执行 python -m http.server 8000，",
     "浏览器打开 http://localhost:8000/cartoon_line_viewer.html，点击「导出 36 张对比图」，",
-    "所得压缩包即本目录内容。",
+    "指定子集或阈值请参考 docs/F11_批量导出说明.md。",
     ""
   ].join("\r\n");
 }
@@ -2325,8 +2326,39 @@ function setBatchProgress(done, total, label) {
   el.batchText.textContent = label || (done + " / " + total);
 }
 
-async function runBatch() {
-  if (batchRunning || pendingLoad || !state.parts.length || pull.dragging) return;
+// 按白名单筛选实验组合。拒绝未知值和重复值，保证 imageId 唯一。
+function batchPlan(options) {
+  const { models, views, modes, lowAngle = state.manual[0], highAngle = state.manual[1] } = options;
+  for (const key of Object.keys(options)) {
+    if (!["models", "views", "modes", "lowAngle", "highAngle", "measure"].includes(key)) {
+      throw new Error("未知参数 " + key);
+    }
+  }
+  function select(keys, items, keyOf) {
+    if (keys === undefined) return items;
+    if (!Array.isArray(keys) || !keys.length || new Set(keys).size !== keys.length) {
+      throw new Error("请传入非空且不重复的数组");
+    }
+    return keys.map((key) => {
+      const item = items.find((entry) => keyOf(entry) === key);
+      if (!item) throw new Error("未知实验选项 " + key);
+      return item;
+    });
+  }
+  if (!Number.isInteger(lowAngle) || !Number.isInteger(highAngle) || lowAngle < 5 || lowAngle > 60 ||
+      highAngle < 30 || highAngle > 120 || lowAngle >= highAngle) throw new Error("无效的折痕角度");
+  const jobs = [];
+  const chosenModels = select(models, BATCH_MODELS, (m) => m.file.replace(/\.glb$/, ""));
+  const chosenViews = select(views, BATCH_VIEWS, (v) => v.key);
+  const chosenModes = select(modes, BATCH_MODES, (mode) => mode);
+  for (const m of chosenModels) for (const v of chosenViews) for (const mode of chosenModes) jobs.push({ m, v, mode });
+  return { jobs, lowAngle, highAngle };
+}
+
+async function runBatch(options = {}, onFrame) {
+  if (batchRunning || pendingLoad || !state.parts.length || pull.dragging) throw new Error("查看器尚未就绪");
+  if (options.measure && !onFrame) throw new Error("指标导出需要逐帧回调");
+  const plan = batchPlan(options);
   batchRunning = true;
   const panel = el.batchBtn.closest("aside");
   panel.inert = canvas.inert = true;
@@ -2340,10 +2372,10 @@ async function runBatch() {
     while (pull.anims.length || tween.list.length) {
       await new Promise((resolve) => setTimeout(resolve, 32));
     }
-    await exportBatch();
+    return await exportBatch(plan, onFrame, options.measure);
   } catch (err) {
     setBatchProgress(0, 1, "导出失败：" + err.message);
-    console.error("批量导出失败", err);
+    throw err;
   } finally {
     batchRunning = false;
     panel.inert = canvas.inert = false;
@@ -2355,30 +2387,43 @@ async function runBatch() {
   }
 }
 
-async function exportBatch() {
-  const jobs = [];
-  for (const m of BATCH_MODELS) for (const v of BATCH_VIEWS) for (const mode of BATCH_MODES) jobs.push({ m, v, mode });
-
+async function exportBatch({ jobs, lowAngle, highAngle }, onFrame, measure) {
   // 保留原零件及其位移，导出只操作临时模型。恢复时不依赖再次加载文件。
   const prev = {
     parts: state.parts, mode: state.mode, selected: state.selected, ratio: renderer.getPixelRatio(),
-    levels: state.levels, low: state.lowAngle, high: state.highAngle,
+    levels: state.levels, low: state.lowAngle, high: state.highAngle, edgeStyles,
     camera: camera.clone(), target: controls.target.clone(), damping: controls.enableDamping
   };
   for (const part of prev.parts) root.remove(part.group);
   state.parts = [];
   try {
     // 固定实验口径，不继承交互视口大小、模型推荐值或多选关系。
+    // 批量图使用独立线材质，界面的隐藏、线宽、透明度设置不会污染实验。
+    edgeStyles = {};
+    for (const type of ["silhouette", "crease", "boundary"]) {
+      const style = edgeStyles[type] = { visible: true };
+      for (const level of ["full", "near", "dim"]) {
+        const mat = style[level] = createLineStyle(CONFIG.lineColor);
+        mat.linewidth = type === "silhouette" ? 2 : 1;
+        mat.opacity = level === "dim" ? CONFIG.neighborOpacity : 1;
+      }
+    }
     state.levels = "two";
-    [state.lowAngle, state.highAngle] = state.manual;
+    state.lowAngle = lowAngle;
+    state.highAngle = highAngle;
     controls.enabled = false;
     controls.enableDamping = false;
     controls.update();
     renderer.setPixelRatio(1);
     renderer.setSize(BATCH_WIDTH, BATCH_HEIGHT, false);
-    await renderBatchJobs(jobs);
+    const capture = measure ? (await import("./experiments/measure.js")).captureEvidence : null;
+    return await renderBatchJobs(jobs, onFrame, capture);
   } finally {
     disposeParts();
+    for (const style of Object.values(edgeStyles)) {
+      for (const level of ["full", "near", "dim"]) style[level].dispose();
+    }
+    edgeStyles = prev.edgeStyles;
     state.parts = prev.parts;
     for (const part of state.parts) root.add(part.group);
     state.mode = prev.mode;
@@ -2393,19 +2438,20 @@ async function exportBatch() {
   }
 }
 
-async function renderBatchJobs(jobs) {
+async function renderBatchJobs(jobs, onFrame, capture) {
   let zip = null;
-  try {
-    const mod = await import("https://fastly.jsdelivr.net/npm/jszip@3.10.1/+esm");
-    zip = new mod.default();
-  } catch (e) {
-    zip = null;
+  if (!onFrame) {
+    try {
+      const mod = await import("https://fastly.jsdelivr.net/npm/jszip@3.10.1/+esm");
+      zip = new mod.default();
+    } catch {
+      // 保留逐张下载的后备路径。
+    }
   }
 
   const rows = [];
   const files = [];
   let done = 0;
-  let failed = 0;
   let currentModel = null;
 
   for (const job of jobs) {
@@ -2417,6 +2463,7 @@ async function renderBatchJobs(jobs) {
         buildMeshParts(obj);
         currentModel = job.m.file;
       }
+      if (!state.parts.some((p) => p.name === partName)) throw new Error("找不到目标零件 " + partName);
       state.selected = new Set([partName]);
       state.mode = job.mode;
       updateViewLayout();
@@ -2430,27 +2477,39 @@ async function renderBatchJobs(jobs) {
       const base = job.m.file.replace(/\.[^.]+$/, "");
       const imageId = [base, job.v.key, job.mode, partName].join("_");
       const name = imageId + ".png";
-      files.push({ name, blob: await (await fetch(dataUrl)).blob(), dataUrl });
-      if (BATCH_SINK) {
-        await fetch(BATCH_SINK + "?name=" + encodeURIComponent(name), { method: "POST", body: dataUrl });
-      }
+      // 在异步下载或回调之前记录本帧，避免 OrbitControls 下一帧更新带来的浮点误差。
       rows.push({
         imageId,
         model: base,
         view: job.v.key,
         mode: job.mode,
         selectedPart: partName,
-        cameraPos: camera.position.toArray().map((n) => +n.toFixed(4)).join(" "),
-        cameraTarget: controls.target.toArray().map((n) => +n.toFixed(4)).join(" "),
+        cameraPos: camera.position.toArray().join(" "),
+        cameraTarget: controls.target.toArray().join(" "),
         lowAngle: state.lowAngle,
         highAngle: state.highAngle,
         lineOpacity: CONFIG.neighborOpacity,
         width: BATCH_WIDTH,
-        height: BATCH_HEIGHT
+        height: BATCH_HEIGHT,
+        cameraUp: camera.up.toArray().join(" "),
+        fov: camera.fov, zoom: camera.zoom, paneWidth: view.paneWidth,
+        near: camera.near, far: camera.far,
+        silhouetteWidth: edgeStyles.silhouette.full.linewidth,
+        creaseWidth: edgeStyles.crease.full.linewidth, boundaryWidth: edgeStyles.boundary.full.linewidth
       });
+      if (!onFrame) files.push({ name, blob: await (await fetch(dataUrl)).blob(), dataUrl });
+      if (BATCH_SINK && !onFrame) {
+        const response = await fetch(BATCH_SINK + "?name=" + encodeURIComponent(name), { method: "POST", body: dataUrl });
+        if (!response.ok) throw new Error("写入失败 " + response.status);
+      }
+      if (onFrame) {
+        const extraReference = job.mode !== "compare" && !jobs.some((j) => j.mode === "uniform");
+        const panes = capture ? capture(renderer, camera, state.parts, partName, job.mode, applyMode,
+          view.paneWidth, extraReference) : [];
+        await onFrame({ imageId, dataUrl, panes });
+      }
     } catch (err) {
-      failed += 1;
-      console.error("批量导出失败", job, err);
+      throw new Error([job.m.file, job.v.key, job.mode, err.message].join(" / "), { cause: err });
     }
     done += 1;
     setBatchProgress(done, jobs.length, "导出中 " + done + " / " + jobs.length);
@@ -2461,22 +2520,27 @@ async function renderBatchJobs(jobs) {
     });
   }
 
-  const tail = failed ? "，失败 " + failed + " 张" : "";
+  const csv = buildParamsCsv(rows);
+  if (onFrame) {
+    setBatchProgress(done, done, "完成 " + done + " 张");
+    return csv;
+  }
   if (zip) {
     for (const f of files) zip.file(f.name, f.blob);
-    zip.file("params.csv", buildParamsCsv(rows));
+    zip.file("params.csv", csv);
     zip.file("README.txt", buildBatchReadme(rows.length));
     const blob = await zip.generateAsync({ type: "blob" });
     downloadBlob(blob, "batch_" + jobs.length + "_" + stampNow() + ".zip");
-    setBatchProgress(jobs.length, jobs.length, "完成 " + files.length + " 张，压缩包已下载" + tail);
+    setBatchProgress(jobs.length, jobs.length, "完成 " + files.length + " 张，压缩包已下载");
   } else {
     for (const f of files) downloadDataUrl(f.dataUrl, f.name);
-    downloadText(buildParamsCsv(rows), "params.csv");
-    setBatchProgress(jobs.length, jobs.length, "压缩库不可用，已逐张下载 " + files.length + " 张" + tail);
+    downloadText(csv, "params.csv");
+    setBatchProgress(jobs.length, jobs.length, "压缩库不可用，已逐张下载 " + files.length + " 张");
   }
 }
 
-el.batchBtn.addEventListener("click", runBatch);
+window.exportExperiment = runBatch;
+el.batchBtn.addEventListener("click", () => runBatch().catch(console.error));
 
 loadModel("desk_complex.glb");
 </script>

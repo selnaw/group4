@@ -27,7 +27,15 @@ compare 模式的两栏含义
   同 zip 内的 params.csv 记录了每张图的相机位置、目标点、两档阈值、线不透明度与画幅尺寸
   字段与 README 7.2 的 RenderParams 一致，imageId 与 7.3 的 Metrics.imageId 同一口径，可直接用于复算
 
-重新生成
-  在项目根目录起 python -m http.server 8000，打开 cartoon_line_viewer.html，点导出即可
-  想直接落盘到本目录而不走浏览器下载，可加参数 ?sink=http://localhost:8001/save
-  并先运行 python tools\shot_server.py 8001 "本目录绝对路径"
+完整重跑（在项目根目录）
+  首次安装依赖 python -m pip install -r tools/requirements-experiment.txt
+  全部重跑 python tools/run_experiment.py
+  离线复算 python tools/metrics.py
+
+归档文件
+  params.csv 每张图一行，含相机参数、画幅、单栏宽度及线宽
+  evidence/ 45 张逐视口测量图，含可见目标边段编号和线条覆盖值
+  masks/ 18 张统一模式目标遮罩，单图和并排分别取景
+  metrics.csv 逐图指标，按 imageId 与 pane 区分并排左右栏
+  summary.csv 分模式均值，charts/summary.png 为汇总图
+  网页下载包仅包含出图、参数表和说明。测量方法详见 docs/F11_批量导出说明.md
