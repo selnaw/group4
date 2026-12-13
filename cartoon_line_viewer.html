@@ -388,6 +388,7 @@ function buildPart(name, geo, idx, tint) {
 
   state.parts.push({
     name, geo, group, toon, silhouette, boundary, lowLine, highLine, baseColor, topology,
+    silhouetteDirty: true,
     offset: new THREE.Vector3(),
     pullDir: new THREE.Vector3(0, 1, 0),
     pullDist: 1,
@@ -473,8 +474,10 @@ function computePullTargets() {
 }
 
 function setPartOffset(part, vec) {
+  if (part.offset.equals(vec)) return;
   part.offset.copy(vec);
   part.group.position.copy(vec);
+  part.silhouetteDirty = true;
 }
 
 function animatePull(part, target, duration, done, delay) {
@@ -871,10 +874,17 @@ function rebuildCreases(angle, line) {
   updateStats();
 }
 
+const localEye = new THREE.Vector3();
 function updateSilhouettes() {
+  if (!edgeStyles.silhouette.visible) return;
   for (const part of state.parts) {
-    updateSilhouetteLine(part.silhouette, part.topology, camera.position);
+    if (!silhouettesDirty && !part.silhouetteDirty) continue;
+    // 拓扑保留在零件局部坐标系中，取放后需在同一坐标系判断相邻面的朝向。
+    part.group.worldToLocal(localEye.copy(camera.position));
+    updateSilhouetteLine(part.silhouette, part.topology, localEye);
+    part.silhouetteDirty = false;
   }
+  silhouettesDirty = false;
 }
 function invalidateSilhouettes() {
   silhouettesDirty = true;
@@ -1938,10 +1948,7 @@ function renderScene() {
 }
 
 function renderSceneInner() {
-  if (silhouettesDirty && edgeStyles.silhouette.visible) {
-    updateSilhouettes();
-    silhouettesDirty = false;
-  }
+  updateSilhouettes();
   renderer.setViewport(view.left);
   if (!view.rightStart) {
     renderer.render(scene, camera);
