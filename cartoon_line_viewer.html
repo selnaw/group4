@@ -71,6 +71,16 @@
   </section>
 
   <section>
+    <h2>图像建模</h2>
+    <div class="row">
+      <button id="imgPick" style="flex:1">选择图片</button>
+      <button id="imgBack" style="flex:1">回到示例</button>
+    </div>
+    <input id="imgFile" type="file" accept="image/*" hidden />
+    <div class="note" id="imgNote">上传剪影或简笔画，按色块自动切成零件并挤出厚度。轮廓分明的图效果最好，带背景的实景照片容易分不干净。</div>
+  </section>
+
+  <section>
     <h2>边缘类型</h2>
     <div class="edge-settings" id="edgeSettings">
       <span>显示</span><span>线宽 (px)</span><span>不透明度</span>
@@ -238,6 +248,8 @@ const state = {
 };
 let pendingFrame = null;
 let silhouettesDirty = true;
+// rAF 被节流时的兜底定时器，必须在首次渲染前就存在，否则会撞上暂时性死区
+let renderFallback = null;
 
 const root = new THREE.Group();
 scene.add(root);
@@ -267,6 +279,10 @@ const el = {
   batchBarWrap: document.getElementById("batchBarWrap"),
   batchBar: document.getElementById("batchBar"),
   batchText: document.getElementById("batchText"),
+  imgPick: document.getElementById("imgPick"),
+  imgBack: document.getElementById("imgBack"),
+  imgFile: document.getElementById("imgFile"),
+  imgNote: document.getElementById("imgNote"),
   err: document.getElementById("err")
 };
 
@@ -319,11 +335,13 @@ function clearScene() {
   if (spinning) toggleSpin();
 }
 
-function buildPart(name, geo, idx) {
+function buildPart(name, geo, idx, tint) {
   const group = new THREE.Group();
   group.name = name;
 
-  const baseColor = new THREE.Color().setHSL((0.55 + idx * 0.08) % 1, 0.35, 0.62);
+  const baseColor = tint
+    ? new THREE.Color().copy(tint)
+    : new THREE.Color().setHSL((0.55 + idx * 0.08) % 1, 0.35, 0.62);
   const toonMat = new THREE.MeshToonMaterial({
     color: baseColor.clone(),
     gradientMap,
@@ -896,6 +914,16 @@ function loadModel(name) {
   clearScene();
   requestRender();
   el.err.style.display = "none";
+
+  if (name === "__image__") {
+    if (!IMG.items || !IMG.items.length) {
+      showError("<div><b>还没有图像模型</b><br />先在左侧「图像建模」里选一张图片。</div>");
+      return;
+    }
+    buildPartsFromItems(IMG.items);
+    return;
+  }
+
   const url = "models/" + name;
 
   if (name.endsWith(".glb") || name.endsWith(".gltf")) {
@@ -904,6 +932,373 @@ function loadModel(name) {
     new OBJLoader().load(url, onModelLoaded, undefined, showLoadError);
   }
 }
+
+// ===== 图像建模：图片 -> 色块连通域 -> 轮廓 -> 挤出成可拆零件 =====
+const IMG = {
+  maxSide: 420,
+  bgTol: 34,
+  minAreaRatio: 0.0018,
+  maxParts: 40,
+  targetSize: 4.2,
+  items: null,
+  option: null
+};
+
+function loadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("图片解码失败"));
+    };
+    img.src = url;
+  });
+}
+
+function medianOf(values) {
+  const arr = Array.from(values).sort((a, b) => a - b);
+  return arr.length ? arr[arr.length >> 1] : 0;
+}
+
+// 把二值掩码转成闭合环，用 marching squares，保证轮廓不自交
+const MS_TABLE = [
+  [], // 0
+  [["left", "bottom"]], // 1
+  [["bottom", "right"]], // 2
+  [["left", "right"]], // 3
+  [["right", "top"]], // 4
+  [["left", "top"], ["right", "bottom"]], // 5
+  [["bottom", "top"]], // 6
+  [["left", "top"]], // 7
+  [["top", "left"]], // 8
+  [["top", "bottom"]], // 9
+  [["top", "right"], ["left", "bottom"]], // 10
+  [["top", "right"]], // 11
+  [["left", "right"]], // 12
+  [["right", "bottom"]], // 13
+  [["bottom", "left"]], // 14
+  [] // 15
+];
+
+function traceLoops(mask, w, h, minX, minY, maxX, maxY) {
+  const on = (x, y) => (x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x] ? 1 : 0);
+  const segs = [];
+  for (let y = minY - 1; y <= maxY; y++) {
+    for (let x = minX - 1; x <= maxX; x++) {
+      const code = on(x, y) * 8 + on(x + 1, y) * 4 + on(x + 1, y + 1) * 2 + on(x, y + 1);
+      const pairs = MS_TABLE[code];
+      if (!pairs.length) continue;
+      const pts = { top: [x + 0.5, y], right: [x + 1, y + 0.5], bottom: [x + 0.5, y + 1], left: [x, y + 0.5] };
+      for (const [p, q] of pairs) segs.push([pts[p], pts[q]]);
+    }
+  }
+  const key = (p) => p[0].toFixed(1) + "," + p[1].toFixed(1);
+  const adj = new Map();
+  segs.forEach((s, i) => {
+    for (const p of s) {
+      const k = key(p);
+      if (!adj.has(k)) adj.set(k, []);
+      adj.get(k).push(i);
+    }
+  });
+  const used = new Uint8Array(segs.length);
+  const loops = [];
+  for (let i = 0; i < segs.length; i++) {
+    if (used[i]) continue;
+    used[i] = 1;
+    const loop = [segs[i][0], segs[i][1]];
+    let cur = segs[i][1];
+    let guard = segs.length + 8;
+    while (guard-- > 0) {
+      const cands = adj.get(key(cur)) || [];
+      let next = -1;
+      for (const c of cands) {
+        if (!used[c]) {
+          next = c;
+          break;
+        }
+      }
+      if (next < 0) break;
+      used[next] = 1;
+      const s = segs[next];
+      cur = key(s[0]) === key(cur) ? s[1] : s[0];
+      loop.push(cur);
+    }
+    if (loop.length >= 6) loops.push(loop);
+  }
+  return loops;
+}
+
+// Douglas-Peucker，压掉轮廓上的锯齿点。闭合环先切两段再简化，否则首尾重合会让所有点被判成分歧过小
+function rdpOpen(points, eps) {
+  if (points.length < 3) return points;
+  const keep = new Uint8Array(points.length);
+  keep[0] = 1;
+  keep[points.length - 1] = 1;
+  const stack = [[0, points.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    if (b - a < 2) continue;
+    const ax = points[a][0], ay = points[a][1];
+    const dx = points[b][0] - ax, dy = points[b][1] - ay;
+    const len = Math.hypot(dx, dy) || 1;
+    let far = -1, dist = 0;
+    for (let i = a + 1; i < b; i++) {
+      const d = Math.abs(dy * (points[i][0] - ax) - dx * (points[i][1] - ay)) / len;
+      if (d > dist) {
+        dist = d;
+        far = i;
+      }
+    }
+    if (far > 0 && dist > eps) {
+      keep[far] = 1;
+      stack.push([a, far], [far, b]);
+    }
+  }
+  return points.filter((_, i) => keep[i]);
+}
+
+function simplifyLoop(points, eps) {
+  if (points.length < 5) return points;
+  const first = points[0];
+  let far = 0;
+  let fd = -1;
+  for (let i = 1; i < points.length; i++) {
+    const d = (points[i][0] - first[0]) ** 2 + (points[i][1] - first[1]) ** 2;
+    if (d > fd) {
+      fd = d;
+      far = i;
+    }
+  }
+  if (far < 2 || far > points.length - 3) return rdpOpen(points, eps);
+  const head = rdpOpen(points.slice(0, far + 1), eps);
+  const tail = rdpOpen(points.slice(far), eps);
+  return head.concat(tail.slice(1));
+}
+
+function buildImageItems(img) {
+  const nw = img.naturalWidth || img.width;
+  const nh = img.naturalHeight || img.height;
+  const scale = Math.min(1, IMG.maxSide / Math.max(nw, nh));
+  const w = Math.max(8, Math.round(nw * scale));
+  const h = Math.max(8, Math.round(nh * scale));
+
+  const cv = document.createElement("canvas");
+  cv.width = w;
+  cv.height = h;
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  // 透明 PNG 先铺白，避免透明区域被判成前景
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  // 背景色取四角 10x10 的中位值
+  const samples = [[], [], []];
+  for (const [x0, y0] of [[0, 0], [w - 10, 0], [0, h - 10], [w - 10, h - 10]]) {
+    for (let y = y0; y < y0 + 10; y++) {
+      for (let x = x0; x < x0 + 10; x++) {
+        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+        const p = (y * w + x) * 4;
+        samples[0].push(data[p]);
+        samples[1].push(data[p + 1]);
+        samples[2].push(data[p + 2]);
+      }
+    }
+  }
+  const bg = samples.map(medianOf);
+
+  const total = w * h;
+  const mask = new Uint8Array(total);
+  let fg = 0;
+  const tol = IMG.bgTol * 3;
+  for (let p = 0, i = 0; i < total; i++, p += 4) {
+    const d = Math.abs(data[p] - bg[0]) + Math.abs(data[p + 1] - bg[1]) + Math.abs(data[p + 2] - bg[2]);
+    if (d > tol) {
+      mask[i] = 1;
+      fg++;
+    }
+  }
+  if (fg < total * 0.02) throw new Error("几乎是纯色图，没有找到主体");
+  if (fg > total * 0.9) throw new Error("整张图都被判成主体，背景可能不是纯色");
+
+  // 连通域标记：相邻像素只有颜色同档才算同一块，否则整张图会粘成一个零件
+  const tint = new Int32Array(total);
+  for (let p = 0, i = 0; i < total; i++, p += 4) {
+    tint[i] = (data[p] >> 5) * 64 + (data[p + 1] >> 5) * 8 + (data[p + 2] >> 5);
+  }
+  const label = new Int32Array(total).fill(-1);
+  const regions = [];
+  const stack = [];
+  for (let i = 0; i < total; i++) {
+    if (!mask[i] || label[i] >= 0) continue;
+    const id = regions.length;
+    const r = { minX: w, minY: h, maxX: 0, maxY: 0, area: 0, sr: 0, sg: 0, sb: 0, seed: i };
+    stack.push(i);
+    label[i] = id;
+    while (stack.length) {
+      const p = stack.pop();
+      const x = p % w;
+      const y = (p - x) / w;
+      r.area++;
+      if (x < r.minX) r.minX = x;
+      if (x > r.maxX) r.maxX = x;
+      if (y < r.minY) r.minY = y;
+      if (y > r.maxY) r.maxY = y;
+      const q = p * 4;
+      r.sr += data[q];
+      r.sg += data[q + 1];
+      r.sb += data[q + 2];
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const n = ny * w + nx;
+          if (mask[n] && label[n] < 0 && tint[n] === tint[p]) {
+            label[n] = id;
+            stack.push(n);
+          }
+        }
+      }
+    }
+    if (r.area >= Math.max(120, total * IMG.minAreaRatio)) regions.push(r);
+  }
+  if (!regions.length) throw new Error("色块都太小，换一张线条更粗的图");
+
+  regions.sort((a, b) => b.area - a.area);
+  const picked = regions.slice(0, IMG.maxParts);
+  const unit = IMG.targetSize / Math.max(w, h);
+  const items = [];
+  IMG.debug = ["size " + w + "x" + h + " regions " + regions.length];
+
+  picked.forEach((r, idx) => {
+    const rw = r.maxX - r.minX + 1;
+    const rh = r.maxY - r.minY + 1;
+    if (rw < 4 || rh < 4) return;
+
+    // 单独给这个色块做掩码，避免轮廓串到相邻块
+    const local = new Uint8Array(total);
+    const id = label[r.seed];
+    if (id < 0) return;
+    for (let y = r.minY; y <= r.maxY; y++) {
+      for (let x = r.minX; x <= r.maxX; x++) {
+        const p = y * w + x;
+        if (label[p] === id) local[p] = 1;
+      }
+    }
+
+    const loops = traceLoops(local, w, h, r.minX, r.minY, r.maxX, r.maxY);
+    IMG.debug.push("r" + idx + " a=" + r.area + " box=" + rw + "x" + rh + " id=" + id + " loops=" + loops.length);
+    if (!loops.length) return;
+    loops.sort((a, b) => b.length - a.length);
+    const loop = simplifyLoop(loops[0], 1.1);
+    IMG.debug.push("  simplified=" + loop.length);
+    if (loop.length < 3) return;
+
+    const shape = new THREE.Shape();
+    shape.moveTo(loop[0][0] * unit, -loop[0][1] * unit);
+    for (let i = 1; i < loop.length; i++) shape.lineTo(loop[i][0] * unit, -loop[i][1] * unit);
+    shape.closePath();
+
+    // 大块厚一点，小块薄一点，侧看有前后层次
+    const depth = 0.18 + 0.42 * (1 - idx / Math.max(1, picked.length - 1));
+    let geo;
+    try {
+      geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false, steps: 1, curveSegments: 1 });
+    } catch (e) {
+      IMG.debug.push("  extrude fail " + e.message);
+      return;
+    }
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+
+    // 彩色图保留色相，黑白剪影走调色板
+    const cr = r.sr / r.area / 255;
+    const cg = r.sg / r.area / 255;
+    const cb = r.sb / r.area / 255;
+    const tintC = new THREE.Color(cr, cg, cb);
+    const hsl = { h: 0, s: 0, l: 0 };
+    tintC.getHSL(hsl);
+    const tint = hsl.s < 0.2 || hsl.l < 0.22 || hsl.l > 0.9
+      ? null
+      : new THREE.Color().setHSL(hsl.h, Math.min(0.55, Math.max(0.2, hsl.s)), 0.66);
+
+    items.push({ name: "Part_" + String(idx + 1).padStart(2, "0"), geo, color: tint });
+  });
+
+  return items;
+}
+
+function buildPartsFromItems(items) {
+  clearScene();
+  items.forEach((it, i) => {
+    const geo = it.geo.clone();
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    buildPart(it.name, geo, i, it.color);
+  });
+  fitCamera();
+  invalidateSilhouettes();
+  computePullTargets();
+  state.selected = state.parts[0]?.name ?? null;
+  renderList();
+  refreshView();
+  updateStats();
+  updatePullLabel();
+  requestRender();
+}
+
+function ensureImageOption() {
+  if (IMG.option) return IMG.option;
+  const opt = document.createElement("option");
+  opt.value = "__image__";
+  opt.textContent = "图像模型（已上传）";
+  el.model.appendChild(opt);
+  IMG.option = opt;
+  return opt;
+}
+
+async function handleImagePick(file) {
+  if (!file) return;
+  el.imgNote.textContent = "解析中…";
+  try {
+    const img = await loadImageFile(file);
+    const t0 = performance.now();
+    const items = buildImageItems(img);
+    if (!items.length) throw new Error("没提取到可用轮廓");
+    IMG.items = items;
+    ensureImageOption();
+    state.model = "__image__";
+    el.model.value = "__image__";
+    el.err.style.display = "none";
+    buildPartsFromItems(items);
+    const ms = Math.round(performance.now() - t0);
+    document.body.dataset.imgDebug = (IMG.debug || []).join(" / ");
+    el.imgNote.textContent = "已生成 " + items.length + " 个零件，用时 " + ms + " ms。选中后可以直接拖出或拆解。";
+  } catch (err) {
+    console.error(err);
+    el.imgNote.textContent = "解析失败：" + (err && err.message ? err.message : "未知错误") +
+      (IMG.debug ? "｜" + IMG.debug.join(" / ") : "");
+  }
+}
+
+el.imgPick.addEventListener("click", () => el.imgFile.click());
+el.imgFile.addEventListener("change", (e) => {
+  const file = e.target.files && e.target.files[0];
+  handleImagePick(file);
+  e.target.value = "";
+});
+el.imgBack.addEventListener("click", () => {
+  el.model.value = "desk_complex.glb";
+  loadModel("desk_complex.glb");
+});
 
 // 点击拾取零件，拖动超过 6 像素视为旋转操作；按在已选中的零件上则是把它拖出来
 let downPos = null;
@@ -1046,6 +1441,8 @@ function renderScene() {
     // 单帧失败不要把 pendingFrame 卡死，否则后续所有重绘都排不进来
     pendingFrame = null;
     console.error(e);
+    // 把最近一次渲染错误留在 DOM 上，方便排查，不弹窗打断使用
+    document.body.dataset.renderErr = (e && e.message ? e.message : String(e)) + " @ " + (e && e.stack ? e.stack.split("\n")[1] : "");
   }
 }
 
@@ -1087,8 +1484,20 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
+// 后台标签页或被遮挡时浏览器会暂停 requestAnimationFrame，用定时器兜底保证画面一定会刷新
 function requestRender() {
   if (pendingFrame === null) pendingFrame = requestAnimationFrame(animate);
+  if (renderFallback === null) {
+    renderFallback = setTimeout(() => {
+      renderFallback = null;
+      if (pendingFrame !== null) {
+        cancelAnimationFrame(pendingFrame);
+        pendingFrame = null;
+      }
+      controls.update();
+      renderScene();
+    }, 90);
+  }
 }
 
 function animate() {
@@ -1167,6 +1576,16 @@ function loadModelAsync(name) {
   el.model.value = name;
   clearScene();
   el.err.style.display = "none";
+
+  if (name === "__image__") {
+    if (!IMG.items || !IMG.items.length) {
+      showLoadError();
+      return Promise.reject(new Error("no image model"));
+    }
+    buildPartsFromItems(IMG.items);
+    return Promise.resolve();
+  }
+
   const url = "models/" + name;
   return new Promise((resolve, reject) => {
     const done = (obj) => {
