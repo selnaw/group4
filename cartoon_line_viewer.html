@@ -24,6 +24,13 @@
     #partList{display:flex;flex-direction:column;gap:5px}
     #partList button{text-align:left;padding:6px 9px}
     #partList button.active{background:#e8f0fd;border-color:var(--accent);color:var(--accent);font-weight:600}
+    #partList button.near{background:#fff8e9;border-color:#e4c379;color:#80531c}
+    #partList button[data-tag]::after{content:attr(data-tag);float:right;font-size:11px}
+    #selectionSummary,#angleSummary{font-size:12px;line-height:1.65;color:var(--muted);margin:6px 0}
+    #angleSummary .bands{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:5px 0}
+    .bands span{background:#f3f6fa;padding:4px 0;text-align:center;border-radius:5px}
+    .bands b{display:block;color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+    #clearSelection{padding:4px 8px;font-size:12px}
     .stats{background:#f7f8fa;border:1px solid var(--border);border-radius:8px;padding:9px 11px;font-size:11.5px;line-height:1.9}
     .stats b{color:var(--accent)}
     .note{margin-top:10px;padding:9px;border-left:3px solid var(--accent);background:#f0f5fe;color:var(--muted);font-size:11.5px;line-height:1.7}
@@ -48,7 +55,7 @@
 <body>
 <aside>
   <h1>交互式卡通线稿</h1>
-  <div class="sub">EX1-Team 4 · 选中零件后，该零件用低阈值边缘，其余零件只保留强边并降低不透明度。</div>
+  <div class="sub">EX1-Team 4 · 在强调模式下选中零件，观察细节与装配关系。</div>
 
   <section>
     <h2>模型</h2>
@@ -69,6 +76,13 @@
         <option value="uniform">统一特征边缘</option>
         <option value="emphasis" selected>强调选中零件</option>
         <option value="compare">并排对照</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="levels">强调层次</label>
+      <select id="levels">
+        <option value="three">三级 · 选中 / 相邻 / 其余</option>
+        <option value="two">两级 · 选中 / 其余</option>
       </select>
     </div>
   </section>
@@ -118,12 +132,26 @@
 
   <section>
     <h2>零件列表</h2>
+    <div class="row">
+      <span id="selectionSummary" aria-live="polite"></span>
+      <button id="clearSelection">清空选择</button>
+    </div>
+    <div class="sub" style="margin-bottom:8px">列表或画布单击选择，按住 Ctrl / ⌘ 点击可加选或取消。</div>
     <div id="partList"></div>
-    <div class="note">点击零件或直接在模型上点选。选中零件使用低阈值边缘，周围零件改用高阈值并降低不透明度。</div>
+    <div class="note">三级强调按初始装配位置估算相邻件。并排模式左侧统一，右侧显示强调效果。</div>
   </section>
 
   <section>
     <h2>边缘阈值</h2>
+    <div class="row">
+      <label for="angleMode">阈值模式</label>
+      <select id="angleMode">
+        <option value="auto">自适应 · 按零件大小</option>
+        <option value="profile">模型推荐 · 固定</option>
+        <option value="manual">手动 · 固定</option>
+      </select>
+    </div>
+    <div id="angleSummary"></div>
     <div class="row">
       <label for="lowR">低阈值</label>
       <input id="lowR" type="range" min="5" max="60" step="1" value="25" />
@@ -142,7 +170,7 @@
       <button id="pullBtn" style="flex:1">拉出选中件</button>
       <button id="resetPullBtn" style="flex:1">全部复位</button>
     </div>
-    <div class="note">按住已选中的零件可以直接拖出来，松手停住。点按钮改为沿零件朝外的方向自动弹出，再点一次收回。</div>
+    <div class="note">拖动已选件可整体移动所选零件。用按钮可沿各自朝外的方向拉出，再点一次收回。</div>
   </section>
 
   <section>
@@ -177,7 +205,7 @@
     <button id="batchBtn" style="width:100%">导出 36 张对比图（zip）</button>
     <div class="bar" id="batchBarWrap" hidden><span id="batchBar"></span></div>
     <div class="batch-text" id="batchText" hidden>准备中</div>
-    <div class="note">三模型 × 三视角 × 四模式共 36 张。命名格式为 模型_视角_模式_选中件.png，压缩包内附 params.csv 记录每张的相机位置、阈值与尺寸。</div>
+    <div class="note">三模型 × 三视角 × 四模式共 36 张。固定使用两级强调、预设单选和手动阈值 <span id="batchAngles"></span>。压缩包内附 params.csv。</div>
   </section>
 </aside>
 
@@ -187,7 +215,7 @@
     <span>统一特征边缘</span>
     <span>强调选中零件</span>
   </div>
-  <div class="hint">左键旋转 · 滚轮缩放 · 右键平移 · 点击零件选中 · 按住选中件拖出</div>
+  <div class="hint">左键旋转 · 滚轮缩放 · 右键平移 · Ctrl / ⌘ 加选 · 拖动已选件</div>
   <div id="err"></div>
 </main>
 
@@ -206,12 +234,14 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { buildEdgeTopology, getCreasePositions } from "./core/edgeClassify.js";
+import { profileFor, detailBand, buildAdjacency, neighborsOf, selectionLabel } from "./core/partRules.js";
 import {
   createLine, createLineStyle, createSilhouetteLine, setLinePositions, updateSilhouetteLine
 } from "./core/edgeLines.js";
 
 const CONFIG = {
   lineColor: 0x151a20,
+  adjacentOpacity: 0.60,
   neighborOpacity: 0.32
 };
 
@@ -257,7 +287,12 @@ const view = {
 const state = {
   model: "furniture",
   mode: "emphasis",
-  selected: null,
+  selected: new Set(),
+  adjacency: new Map(),
+  neighbors: new Set(),
+  levels: "three",
+  angleMode: "auto",
+  manual: [25, 76],
   lowAngle: 25,
   highAngle: 76,
   parts: [],
@@ -279,6 +314,12 @@ scene.add(root);
 
 const el = {
   model: document.getElementById("modelSel"),
+  levels: document.getElementById("levels"),
+  angleMode: document.getElementById("angleMode"),
+  angleSummary: document.getElementById("angleSummary"),
+  batchAngles: document.getElementById("batchAngles"),
+  selectionSummary: document.getElementById("selectionSummary"),
+  clearSelection: document.getElementById("clearSelection"),
   mode: document.getElementById("modeSel"),
   compareLabels: document.getElementById("compareLabels"),
   list: document.getElementById("partList"),
@@ -323,6 +364,7 @@ const edgeStyles = {};
 for (const type of ["silhouette", "crease", "boundary"]) {
   edgeStyles[type] = {
     full: createLineStyle(CONFIG.lineColor),
+    near: createLineStyle(CONFIG.lineColor),
     dim: createLineStyle(CONFIG.lineColor)
   };
 }
@@ -340,6 +382,7 @@ function updateEdgeSetting(input) {
     : style.full[property];
   input.value = value;
   style.full[property] = value;
+  style.near[property] = setting === "opacity" ? value * CONFIG.adjacentOpacity : value;
   style.dim[property] = setting === "opacity" ? value * CONFIG.neighborOpacity : value;
 }
 el.edgeSettings.querySelectorAll("input").forEach(updateEdgeSetting);
@@ -355,15 +398,16 @@ function disposeParts() {
 
 function clearScene() {
   disposeParts();
-  state.selected = null;
-  el.list.innerHTML = "";
+  state.selected = new Set();
+  state.adjacency.clear();
+  state.neighbors.clear();
+  renderList();
   // 取放状态一并清掉，避免换模型后残留拖拽
   cancelAnimationFrame(pull.raf);
   clearTimeout(pullTimer);
   pull.raf = pullTimer = null;
   pull.anims.length = 0;
   pull.dragging = null;
-  pull.activeName = null;
   downPos = null;
   controls.enabled = true;
   canvas.style.cursor = "";
@@ -414,6 +458,9 @@ function buildPart(name, geo, idx, tint) {
   state.parts.push({
     name, geo, group, toon, silhouette, boundary, lowLine, highLine, baseColor, topology,
     silhouetteDirty: true,
+    lowAngle: state.lowAngle, highAngle: state.highAngle, band: null,
+    localCenter: geo.boundingBox.getCenter(new THREE.Vector3()),
+    extent: Math.max(...geo.boundingBox.getSize(new THREE.Vector3()).toArray()),
     faceHistory: new Int8Array(topology.faces.length),
     offset: new THREE.Vector3(),
     pullDir: new THREE.Vector3(0, 1, 0),
@@ -439,32 +486,53 @@ function updateStats() {
 }
 
 function renderList() {
+  const three = state.levels === "three";
+  el.selectionSummary.textContent = "已选 " + state.selected.size + " / " + state.parts.length +
+    (three ? "　相邻 " + state.neighbors.size : "");
+  el.clearSelection.disabled = !state.selected.size;
   el.list.innerHTML = "";
   state.parts.forEach((p) => {
     const btn = document.createElement("button");
     btn.textContent = p.name;
-    if (p.name === state.selected) btn.classList.add("active");
-    btn.addEventListener("click", () => selectPart(p.name));
+    const active = state.selected.has(p.name);
+    btn.setAttribute("aria-pressed", String(active));
+    if (active) {
+      btn.classList.add("active");
+      btn.dataset.tag = "已选";
+    } else if (three && state.neighbors.has(p.name)) {
+      btn.classList.add("near");
+      btn.dataset.tag = "相邻";
+    }
+    btn.addEventListener("click", (e) => selectPart(p.name, e.ctrlKey || e.metaKey));
     el.list.appendChild(btn);
   });
 }
 
-function selectPart(name) {
-  const prev = state.selected;
-  state.selected = name;
-  if (prev !== name) startSelectionTween();
-  else state.colorOverride = null;
+function selectPart(name, additive = false) {
+  const next = additive ? new Set(state.selected) : new Set();
+  if (next.has(name)) next.delete(name);
+  else if (name) next.add(name);
+  state.selected = next;
+  state.neighbors = neighborsOf(state.adjacency, next);
+  startSelectionTween();
   refreshView();
   renderList();
   updatePullLabel();
 }
 
+el.clearSelection.addEventListener("click", () => selectPart(null));
+el.levels.addEventListener("change", () => {
+  state.levels = el.levels.value;
+  startSelectionTween();
+  renderList();
+  refreshView();
+});
+
 // ===== 零件取放：按住拖出，或按方向自动弹出 =====
 const pull = {
   dragging: null,
   anims: [],
-  raf: null,
-  activeName: null
+  raf: null
 };
 // 后台标签页会暂停 requestAnimationFrame，用定时器兜底保证动画一定走得完
 let pullTimer = null;
@@ -549,8 +617,8 @@ function stepPull() {
   if (pull.anims.length) kickPull();
 }
 
-function pickedPart() {
-  return state.parts.find((p) => p.name === state.selected) || null;
+function selectedParts() {
+  return state.parts.filter((p) => state.selected.has(p.name));
 }
 
 function updatePullLabel(busy) {
@@ -564,40 +632,35 @@ function updatePullLabel(busy) {
   }
   if (el.focusBtn) {
     el.focusBtn.textContent = state.focused ? "回到全景" : "聚焦选中件";
-    el.focusBtn.disabled = !state.selected;
+    el.focusBtn.disabled = !state.focused && !state.selected.size;
   }
-  const part = pickedPart();
-  const out = !!part && part.offset.lengthSq() > 1e-6;
+  const parts = selectedParts();
+  const out = parts.some((p) => p.offset.lengthSq() > 1e-6);
   if (busy) {
     el.pullBtn.textContent = "移动中…";
     el.pullBtn.disabled = true;
     return;
   }
   el.pullBtn.textContent = out ? "收回选中件" : "拉出选中件";
-  el.pullBtn.disabled = !part;
+  el.pullBtn.disabled = !parts.length;
 }
 
 function togglePull() {
-  const part = pickedPart();
-  if (!part) return;
-  const out = part.offset.lengthSq() > 1e-6;
+  const parts = selectedParts();
+  if (!parts.length) return;
+  const out = parts.some((p) => p.offset.lengthSq() > 1e-6);
   updatePullLabel(true);
-  if (out) {
-    animatePull(part, new THREE.Vector3(), 520, () => {
-      pull.activeName = null;
-      updatePullLabel();
-    });
-  } else {
-    animatePull(part, part.pullDir.clone().multiplyScalar(part.pullDist), 640, () => {
-      pull.activeName = part.name;
-      updatePullLabel();
+  let remaining = parts.length;
+  for (const part of parts) {
+    const target = out ? new THREE.Vector3() : part.pullDir.clone().multiplyScalar(part.pullDist);
+    animatePull(part, target, out ? 520 : 640, () => {
+      if (--remaining === 0) updatePullLabel();
     });
   }
 }
 
 function resetPulls() {
   const targets = state.parts.filter((p) => p.offset.lengthSq() > 0);
-  pull.activeName = null;
   if (!targets.length) {
     updatePullLabel();
     return;
@@ -671,16 +734,24 @@ function tweenStep() {
 // 单个零件在某个模式下应该显示成什么填充色，applyMode 与过渡动画共用同一份口径
 // 复用同一个临时色对象，避免每帧给 20 个零件反复分配
 const _targetColor = new THREE.Color();
+function strengthFor(part, mode) {
+  if (mode !== "emphasis" || !state.selected.size || state.selected.has(part.name)) return "full";
+  if (state.levels === "three" && state.neighbors.has(part.name)) return "near";
+  return "dim";
+}
+
 function targetColorFor(part, mode) {
   _targetColor.copy(part.baseColor);
   if (mode === "outline") return _targetColor.set(0xfaf8f3);
-  if (mode === "emphasis" && part.name !== state.selected) _targetColor.offsetHSL(0, -0.3, 0.26);
+  const strength = strengthFor(part, mode);
+  if (strength === "near") _targetColor.offsetHSL(0, -0.18, 0.12);
+  if (strength === "dim") _targetColor.offsetHSL(0, -0.3, state.levels === "three" ? 0.22 : 0.26);
   return _targetColor;
 }
 
 // 选中件切换时，所有零件的填充色一起渐变，视线不会被硬切
 function startSelectionTween() {
-  if (state.mode === "compare" || !state.parts.length) {
+  if (state.mode !== "emphasis" || !state.parts.length) {
     state.colorOverride = null;
     return;
   }
@@ -688,7 +759,9 @@ function startSelectionTween() {
   const to = new Map();
   const ov = new Map();
   for (const p of state.parts) {
-    from.set(p.name, p.toon.material.color.clone());
+    const base = p.toon.material.color.clone();
+    from.set(p.name, base);
+    ov.set(p.name, base.clone());
     to.set(p.name, targetColorFor(p, state.mode).clone());
   }
   state.colorOverride = ov;
@@ -696,30 +769,33 @@ function startSelectionTween() {
     key: "selection",
     dur: 260,
     onUpdate: (e) => {
+      if (state.colorOverride !== ov) return;
       for (const p of state.parts) {
         const a = from.get(p.name);
         const b = to.get(p.name);
-        if (a && b) ov.set(p.name, a.clone().lerp(b, e));
+        if (a && b) p.toon.material.color.copy(ov.get(p.name).lerpColors(a, b, e));
       }
     },
     onDone: () => {
+      if (state.colorOverride !== ov) return;
       state.colorOverride = null;
-      renderScene();
+      refreshView();
     }
   });
 }
 
 // ===== 相机聚焦与拆解演示 =====
-function focusPose(part) {
-  const box = part.geo.boundingBox.clone();
-  box.translate(part.offset);
+function focusPose(parts) {
+  const box = new THREE.Box3();
+  for (const p of parts) box.union(p.geo.boundingBox.clone().translate(p.offset));
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const radius = Math.max(size.x, size.y, size.z) * 0.5 || 0.1;
   const dir = camera.position.clone().sub(controls.target);
   if (dir.lengthSq() < 1e-6) dir.set(1, 1, 1);
   dir.normalize();
-  const dist = (radius / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) * 2.2;
+  const projection = Math.max(camera.projectionMatrix.elements[0], camera.projectionMatrix.elements[5]);
+  const dist = Math.max(radius * projection * 2.2, size.length() * Math.hypot(1, projection) * 0.55);
   return { pos: center.clone().add(dir.multiplyScalar(dist)), target: center };
 }
 
@@ -745,8 +821,6 @@ function animateCameraTo(pos, target, dur) {
 }
 
 function toggleFocus() {
-  const part = pickedPart();
-  if (!part) return;
   if (state.focused) {
     const back = state.overviewPose;
     state.focused = false;
@@ -758,11 +832,13 @@ function toggleFocus() {
     }
     return;
   }
+  const parts = selectedParts();
+  if (!parts.length) return;
   if (spinning) toggleSpin();
   state.overviewPose = { pos: camera.position.clone(), target: controls.target.clone() };
   state.focused = true;
   updatePullLabel();
-  const pose = focusPose(part);
+  const pose = focusPose(parts);
   animateCameraTo(pose.pos, pose.target, 620);
 }
 
@@ -868,10 +944,9 @@ function refreshView() {
 
 function applyMode(mode = state.mode === "compare" ? "emphasis" : state.mode) {
   const outlineOnly = mode === "outline";
-  const emphasize = mode === "emphasis" && state.selected !== null;
   state.parts.forEach((p) => {
-    const dim = emphasize && p.name !== state.selected;
-    const strength = dim ? "dim" : "full";
+    const strength = strengthFor(p, mode);
+    const dim = strength !== "full";
     p.toon.material.color.copy(targetColorFor(p, mode));
     // 过渡动画期间用覆盖色，动画结束后回到正常口径
     if (state.colorOverride && state.colorOverride.has(p.name)) {
@@ -882,17 +957,71 @@ function applyMode(mode = state.mode === "compare" ? "emphasis" : state.mode) {
     p.boundary.visible = !outlineOnly && edgeStyles.boundary.visible && p.boundary.geometry.instanceCount > 0;
     p.boundary.material = edgeStyles.boundary[strength];
     const showCreases = !outlineOnly && edgeStyles.crease.visible;
+    p.highLine.material = edgeStyles.crease[strength];
     p.lowLine.visible = showCreases && !dim && p.lowLine.geometry.instanceCount > 0;
     p.highLine.visible = showCreases && dim && p.highLine.geometry.instanceCount > 0;
   });
 }
 
-function rebuildCreases(angle, line) {
-  for (const part of state.parts) {
-    setLinePositions(part[line], getCreasePositions(part.topology, angle));
+function syncAngles() {
+  const pair = state.angleMode === "manual" ? state.manual : profileFor(state.model)[1];
+  [state.lowAngle, state.highAngle] = pair;
+  el.angleMode.value = state.angleMode;
+  el.lowR.value = state.lowAngle;
+  el.highR.value = state.highAngle;
+  el.lowV.textContent = state.lowAngle + "°";
+  el.highV.textContent = state.highAngle + "°";
+  el.batchAngles.textContent = state.manual.join("° / ") + "°";
+  el.angleSummary.textContent = "";
+  for (const p of state.parts) p.band = null;
+  requestRender();
+}
+
+const projectedCenter = new THREE.Vector3();
+function updateDetail() {
+  if (!state.parts.length || batchRunning) return;
+  const auto = state.angleMode === "auto";
+  const profile = profileFor(state.model);
+  let changed = false;
+  if (auto) camera.updateMatrixWorld();
+  // 在零件中心深度处，估算其最长边投影的 CSS 像素数。并排时采用单个视口的投影。
+  const focal = view.left.w * camera.projectionMatrix.elements[5] / 2;
+  for (const p of state.parts) {
+    let band = 1;
+    if (auto) {
+      projectedCenter.copy(p.localCenter).add(p.offset).applyMatrix4(camera.matrixWorldInverse);
+      const pixels = p.extent * focal / Math.max(camera.near, -projectedCenter.z);
+      band = detailBand(pixels, p.band);
+    }
+    if (p.band === band) continue;
+    p.band = band;
+    const [low, high] = auto ? profile[band] : [state.lowAngle, state.highAngle];
+    if (p.lowAngle !== low) setLinePositions(p.lowLine, getCreasePositions(p.topology, low));
+    if (p.highAngle !== high) setLinePositions(p.highLine, getCreasePositions(p.topology, high));
+    p.lowAngle = low;
+    p.highAngle = high;
+    changed = true;
   }
-  refreshView();
+  if (!changed) return;
+  if (auto) {
+    const bands = document.createElement("div");
+    bands.className = "bands";
+    profile.forEach(([low, high], band) => {
+      const count = state.parts.filter((p) => p.band === band).length;
+      const cell = document.createElement("span");
+      const value = document.createElement("b");
+      value.textContent = low + "° / " + high + "°";
+      cell.append(["小", "中", "大"][band] + " · " + count + " 件", value);
+      bands.append(cell);
+    });
+    el.angleSummary.replaceChildren(bands, "滑块显示基准值，拖动转为手动。");
+  } else {
+    el.angleSummary.textContent = state.angleMode === "manual"
+      ? "手动值用于批量导出，缩放时保持固定。"
+      : "当前模型推荐值，缩放时保持固定。拖动转为手动。";
+  }
   updateStats();
+  if (!view.rightStart) applyMode();
 }
 
 const localEye = new THREE.Vector3();
@@ -960,7 +1089,9 @@ function finishModel() {
   fitCamera();
   invalidateSilhouettes();
   computePullTargets();
-  state.selected ??= state.parts[0]?.name ?? null;
+  state.adjacency = buildAdjacency(state.parts, state.fitSize);
+  state.selected = new Set(state.parts.slice(0, 1).map((p) => p.name));
+  state.neighbors = neighborsOf(state.adjacency, state.selected);
   renderList();
   refreshView();
   updateStats();
@@ -994,6 +1125,7 @@ function startScene(name) {
   state.model = name;
   el.model.value = name;
   clearScene();
+  syncAngles();
   el.err.style.display = "none";
 }
 
@@ -1844,28 +1976,36 @@ el.imgBack.addEventListener("click", () => loadModel("desk_complex.glb"));
 // 点击拾取零件，拖动超过 6 像素视为旋转操作；按在已选中的零件上则是把它拖出来
 let downPos = null;
 canvas.addEventListener("pointerdown", (e) => {
-  downPos = { x: e.clientX, y: e.clientY };
-  if (e.button !== 0 || !state.parts.length) return;
+  if (e.button !== 0 || !state.parts.length || batchRunning || !controls.enabled) return;
+  const additive = e.ctrlKey || e.metaKey;
+  downPos = { x: e.clientX, y: e.clientY, id: e.pointerId, additive };
   const part = pickPart(e);
-  if (!part || part.name !== state.selected) return;
-  pull.dragging = { part, x: e.clientX, y: e.clientY, start: part.offset.clone() };
-  // 拖零件时先关掉相机控制，避免边拖零件边转场景
+  if (!part || (!additive && !state.selected.has(part.name))) return;
+  // 在 OrbitControls 处理之前截获加选和零件拖动，避免 Ctrl 点击被当作平移。
+  e.stopImmediatePropagation();
+  if (e.isTrusted) canvas.setPointerCapture(e.pointerId);
+  if (additive) return;
+  const items = selectedParts().map((p) => ({ part: p, start: p.offset.clone() }));
+  pull.dragging = { items, moved: false };
   controls.enabled = false;
   canvas.style.cursor = "grabbing";
-  try {
-    canvas.setPointerCapture(e.pointerId);
-  } catch (err) {
-    /* 指针捕获不可用时仍可依靠冒泡事件 */
-  }
-});
+}, true);
 
 const dragRight = new THREE.Vector3();
 const dragUp = new THREE.Vector3();
 const dragNext = new THREE.Vector3();
+const dragDelta = new THREE.Vector3();
 
 canvas.addEventListener("pointermove", (e) => {
   const d = pull.dragging;
-  if (!d) return;
+  if (!d || downPos?.id !== e.pointerId) return;
+  const dx = e.clientX - downPos.x;
+  const dy = e.clientY - downPos.y;
+  if (!d.moved && Math.hypot(dx, dy) <= 6) return;
+  if (!d.moved) {
+    d.moved = true;
+    pull.anims = pull.anims.filter((a) => !state.selected.has(a.part.name));
+  }
   const rect = canvas.getBoundingClientRect();
   const h = rect.height || 1;
   const dist = camera.position.distanceTo(controls.target);
@@ -1873,40 +2013,40 @@ canvas.addEventListener("pointermove", (e) => {
   const worldPerPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / h / (camera.zoom || 1);
   dragRight.setFromMatrixColumn(camera.matrixWorld, 0);
   dragUp.setFromMatrixColumn(camera.matrixWorld, 1);
-  dragNext
-    .copy(d.start)
-    .addScaledVector(dragRight, (e.clientX - d.x) * worldPerPx)
-    .addScaledVector(dragUp, -(e.clientY - d.y) * worldPerPx);
-  const limit = d.part.maxPull || 1;
-  if (dragNext.length() > limit) dragNext.setLength(limit);
-  setPartOffset(d.part, dragNext);
+  dragDelta.copy(dragRight).multiplyScalar(dx * worldPerPx).addScaledVector(dragUp, -dy * worldPerPx);
+  // 所有成员共用一个位移比例，最先达到距离上限的零件决定整组的移动范围。
+  let scale = 1;
+  const lengthSq = dragDelta.lengthSq();
+  for (const { part, start } of d.items) {
+    if (!lengthSq || dragNext.copy(start).add(dragDelta).lengthSq() <= part.maxPull ** 2) continue;
+    const dot = start.dot(dragDelta);
+    const reach = Math.max(0, part.maxPull ** 2 - start.lengthSq());
+    scale = Math.min(scale, (Math.sqrt(dot * dot + lengthSq * reach) - dot) / lengthSq);
+  }
+  for (const { part, start } of d.items) {
+    setPartOffset(part, dragNext.copy(start).addScaledVector(dragDelta, scale));
+  }
   requestRender();
 });
 
-canvas.addEventListener("pointerup", (e) => {
+function finishPointer(e) {
+  if (downPos?.id !== e.pointerId) return;
+  const start = downPos;
+  downPos = null;
+  const moved = pull.dragging?.moved;
   if (pull.dragging) {
     pull.dragging = null;
     controls.enabled = true;
     canvas.style.cursor = "";
-    try {
-      canvas.releasePointerCapture(e.pointerId);
-    } catch (err) {
-      /* 忽略 */
-    }
-    downPos = null;
     updatePullLabel();
     requestRender();
-    return;
   }
-  if (!downPos) return;
-  const dx = e.clientX - downPos.x;
-  const dy = e.clientY - downPos.y;
-  downPos = null;
-  if (Math.hypot(dx, dy) > 6) return;
-
+  if (e.type !== "pointerup" || moved || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 6) return;
   const part = pickPart(e);
-  if (part) selectPart(part.name);
-});
+  if (part) selectPart(part.name, start.additive);
+}
+canvas.addEventListener("pointerup", finishPointer);
+canvas.addEventListener("pointercancel", finishPointer);
 
 el.pullBtn.addEventListener("click", togglePull);
 el.resetPullBtn.addEventListener("click", resetPulls);
@@ -1936,18 +2076,19 @@ el.edgeSettings.addEventListener("change", (e) => {
   refreshView();
 });
 
-el.lowR.addEventListener("input", (e) => {
-  state.lowAngle = Math.min(Number(e.target.value), state.highAngle - 1);
-  el.lowR.value = state.lowAngle;
-  el.lowV.textContent = state.lowAngle + "\u00b0";
-  rebuildCreases(state.lowAngle, "lowLine");
+el.angleMode.addEventListener("change", () => {
+  state.angleMode = el.angleMode.value;
+  syncAngles();
 });
-el.highR.addEventListener("input", (e) => {
-  state.highAngle = Math.max(Number(e.target.value), state.lowAngle + 1);
-  el.highR.value = state.highAngle;
-  el.highV.textContent = state.highAngle + "\u00b0";
-  rebuildCreases(state.highAngle, "highLine");
-});
+function editAngles(e) {
+  const low = e.target === el.lowR ? Math.min(el.lowR.valueAsNumber, state.highAngle - 1) : state.lowAngle;
+  const high = e.target === el.highR ? Math.max(el.highR.valueAsNumber, state.lowAngle + 1) : state.highAngle;
+  state.angleMode = "manual";
+  state.manual = [low, high];
+  syncAngles();
+}
+el.lowR.addEventListener("input", editAngles);
+el.highR.addEventListener("input", editAngles);
 
 el.shot.addEventListener("click", () => {
   renderScene();
@@ -1955,7 +2096,7 @@ el.shot.addEventListener("click", () => {
   const a = document.createElement("a");
   a.href = url;
   const baseName = state.model.replace(/\.[^.]+$/, "");
-  a.download = baseName + "_" + state.mode + "_" + (state.selected || "none") + ".png";
+  a.download = baseName + "_" + state.mode + "_" + selectionLabel(state.parts, state.selected) + ".png";
   a.click();
 });
 
@@ -1975,6 +2116,7 @@ function updateViewLayout() {
   view.right.x = view.rightStart / ratio + halfPixel;
   for (const style of Object.values(edgeStyles)) {
     style.full.resolution.set(width, height);
+    style.near.resolution.set(width, height);
     style.dim.resolution.set(width, height);
   }
 
@@ -1997,6 +2139,7 @@ function renderScene() {
 }
 
 function renderSceneInner(stabilize = el.stableOutline.checked) {
+  updateDetail();
   updateSilhouettes(stabilize);
   renderer.setViewport(view.left);
   if (!view.rightStart) {
@@ -2219,11 +2362,15 @@ async function exportBatch() {
   // 保留原零件及其位移，导出只操作临时模型。恢复时不依赖再次加载文件。
   const prev = {
     parts: state.parts, mode: state.mode, selected: state.selected, ratio: renderer.getPixelRatio(),
+    levels: state.levels, low: state.lowAngle, high: state.highAngle,
     camera: camera.clone(), target: controls.target.clone(), damping: controls.enableDamping
   };
   for (const part of prev.parts) root.remove(part.group);
   state.parts = [];
   try {
+    // 固定实验口径，不继承交互视口大小、模型推荐值或多选关系。
+    state.levels = "two";
+    [state.lowAngle, state.highAngle] = state.manual;
     controls.enabled = false;
     controls.enableDamping = false;
     controls.update();
@@ -2236,6 +2383,9 @@ async function exportBatch() {
     for (const part of state.parts) root.add(part.group);
     state.mode = prev.mode;
     state.selected = prev.selected;
+    state.levels = prev.levels;
+    state.lowAngle = prev.low;
+    state.highAngle = prev.high;
     camera.copy(prev.camera);
     controls.target.copy(prev.target);
     controls.enableDamping = prev.damping;
@@ -2267,7 +2417,7 @@ async function renderBatchJobs(jobs) {
         buildMeshParts(obj);
         currentModel = job.m.file;
       }
-      state.selected = partName;
+      state.selected = new Set([partName]);
       state.mode = job.mode;
       updateViewLayout();
       fitView(job.v.dir, job.v.up);
