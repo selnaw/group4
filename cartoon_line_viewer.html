@@ -227,8 +227,8 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "https://fastly.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-    "three/addons/": "https://fastly.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    "three": "./vendor/three/three.module.js",
+    "three/addons/": "./vendor/three/addons/"
   }
 }
 </script>
@@ -2440,7 +2440,7 @@ async function renderBatchJobs(jobs, onFrame, capture) {
   let zip = null;
   if (!onFrame) {
     try {
-      const mod = await import("https://fastly.jsdelivr.net/npm/jszip@3.10.1/+esm");
+    const mod = await import("./vendor/jszip/jszip.js");
       zip = new mod.default();
     } catch {
       // 保留逐张下载的后备路径。

@@ -128,7 +128,9 @@ python tools/analyze_study.py experiments/private/raw --out experiments/private/
 
 ### 一条命令复现实验
 
-在包含 `cartoon_line_viewer.html` 的目录执行。首次使用需要 Python 3.10+、Chrome 和能访问 Three.js CDN 的网络。
+在包含 `cartoon_line_viewer.html` 的目录执行。首次使用需要 Python 3.10+ 和
+Chrome；查看器运行时使用 `vendor/` 本地依赖，不需要访问 CDN。安装实验脚本的
+Python 依赖时仍需网络。
 
 ```powershell
 python -m pip install -r tools/requirements-experiment.txt
@@ -339,8 +341,10 @@ Metrics {
 ### 7.4 文件与目录
 
 ```
-new-chat/
+group4/
 ├── cartoon_line_viewer.html      查看器主程序（单文件，含全部前端功能）
+├── StartFinalDemo.cmd             双击启动本地服务并打开离线演示
+├── vendor/                        Three.js 与 JSZip 固定版本运行时
 ├── core/
 │   ├── edgeClassify.js           边的邻接关系、折痕、边界与外轮廓
 │   └── edgeLines.js              线段几何、线材质与深度设置
@@ -415,7 +419,7 @@ GLB / OBJ 加载
 
 | 类别 | 选型 | 说明 |
 | --- | --- | --- |
-| 渲染 | Three.js 0.160.0 | 通过 importmap 从 jsDelivr 加载，不引入打包工具 |
+| 渲染 | Three.js 0.160.0 | 通过 importmap 加载 `vendor/` 本地固定版本，不引入打包工具 |
 | 模型格式 | glTF Binary（GLB） | OBJ 仅作备用，无材质与层级 |
 | 建模 | Blender 5.0.1 | 安装路径 `D:\blender\blender.exe` |
 | 脚本 | Python 3.13 + bpy | 批量建模、改名、导出、渲染预览 |
@@ -426,12 +430,17 @@ GLB / OBJ 加载
 
 ### 8.4 运行方式
 
+最终演示可直接双击项目根目录的 `StartFinalDemo.cmd`。脚本会自动选择
+`127.0.0.1` 上的可用端口、打开浏览器，并在退出时停止本地服务。运行时文件都在
+`vendor/`，现场不需要网络。
+
+需要手动启动时，在项目根目录执行：
+
 ```powershell
-cd "C:\Users\wyx04\Doubao\chats\2026-11-24\new-chat"
-python -m http.server 8000
+python -m http.server 8000 --bind 127.0.0.1
 ```
 
-浏览器打开 `http://localhost:8000/cartoon_line_viewer.html`，端口占用时换 8010。
+浏览器打开 `http://127.0.0.1:8000/cartoon_line_viewer.html`，端口占用时换 8010。
 
 Blender 侧批量操作：
 
