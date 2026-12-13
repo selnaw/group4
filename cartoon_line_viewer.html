@@ -107,6 +107,15 @@
   </section>
 
   <section>
+    <h2>零件取放</h2>
+    <div class="row">
+      <button id="pullBtn" style="flex:1">拉出选中件</button>
+      <button id="resetPullBtn" style="flex:1">全部复位</button>
+    </div>
+    <div class="note">按住已选中的零件可以直接拖出来，松手停住。点按钮改为沿零件朝外的方向自动弹出，再点一次收回。</div>
+  </section>
+
+  <section>
     <h2>当前状态</h2>
     <div class="stats">
       零件数：<b id="statParts">-</b><br />
@@ -136,7 +145,7 @@
     <span>统一特征边缘</span>
     <span>强调选中零件</span>
   </div>
-  <div class="hint">左键旋转 · 滚轮缩放 · 右键平移 · 点击零件选中</div>
+  <div class="hint">左键旋转 · 滚轮缩放 · 右键平移 · 点击零件选中 · 按住选中件拖出</div>
   <div id="err"></div>
 </main>
 
@@ -233,6 +242,8 @@ const el = {
   statBoundary: document.getElementById("statBoundary"),
   edgeSettings: document.getElementById("edgeSettings"),
   shot: document.getElementById("shot"),
+  pullBtn: document.getElementById("pullBtn"),
+  resetPullBtn: document.getElementById("resetPullBtn"),
   batchBtn: document.getElementById("batchBtn"),
   batchBarWrap: document.getElementById("batchBarWrap"),
   batchBar: document.getElementById("batchBar"),
@@ -274,6 +285,12 @@ function clearScene() {
   state.parts = [];
   state.selected = null;
   el.list.innerHTML = "";
+  // 取放状态一并清掉，避免换模型后残留拖拽
+  pull.anims.length = 0;
+  pull.dragging = null;
+  pull.activeName = null;
+  controls.enabled = true;
+  if (canvas) canvas.style.cursor = "";
 }
 
 function buildPart(name, geo, idx) {
@@ -299,7 +316,13 @@ function buildPart(name, geo, idx) {
   group.add(toon, silhouette, boundary, lowLine, highLine);
   root.add(group);
 
-  state.parts.push({ name, geo, group, toon, silhouette, boundary, lowLine, highLine, baseColor, topology });
+  state.parts.push({
+    name, geo, group, toon, silhouette, boundary, lowLine, highLine, baseColor, topology,
+    offset: new THREE.Vector3(),
+    pullDir: new THREE.Vector3(0, 1, 0),
+    pullDist: 1,
+    maxPull: 1
+  });
 }
 
 function updateStats() {
@@ -333,6 +356,172 @@ function selectPart(name) {
   state.selected = name;
   refreshView();
   renderList();
+  updatePullLabel();
+}
+
+// ===== 零件取放：按住拖出，或按方向自动弹出 =====
+const pull = {
+  dragging: null,
+  anims: [],
+  raf: null,
+  activeName: null
+};
+// 后台标签页会暂停 requestAnimationFrame，用定时器兜底保证动画一定走得完
+let pullTimer = null;
+
+function easeOutCubic(t) {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+// 每个零件朝外的方向与弹出距离，按整机尺寸归一，保证三个模型的手感一致
+function computePullTargets() {
+  if (!state.parts.length) return;
+  const box = new THREE.Box3();
+  for (const p of state.parts) {
+    p.geo.computeBoundingBox();
+    box.union(p.geo.boundingBox);
+  }
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z) || 1;
+  for (const p of state.parts) {
+    const pb = p.geo.boundingBox;
+    const pc = pb.getCenter(new THREE.Vector3());
+    const ps = pb.getSize(new THREE.Vector3());
+    const dir = pc.clone().sub(center);
+    if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
+    p.pullDir = dir.normalize();
+    const own = Math.max(ps.x, ps.y, ps.z) || maxDim * 0.1;
+    // 弹出距离按整机尺寸归一，同时封顶，保证零件不会飞出视野
+    p.pullDist = Math.min(maxDim * 0.12 + own * 0.15, maxDim * 0.22);
+    p.maxPull = maxDim * 0.8;
+  }
+  state.fitSize = maxDim;
+}
+
+function setPartOffset(part, vec) {
+  part.offset.copy(vec);
+  part.group.position.copy(vec);
+}
+
+function animatePull(part, target, duration, done) {
+  pull.anims = pull.anims.filter((a) => a.part !== part);
+  const from = part.offset.clone();
+  if (from.distanceToSquared(target) < 1e-9) {
+    setPartOffset(part, target);
+    requestRender();
+    if (done) done();
+    return;
+  }
+  pull.anims.push({ part, from, to: target.clone(), t0: performance.now(), dur: duration, done });
+  kickPull();
+}
+
+function kickPull() {
+  if (pull.raf === null) pull.raf = requestAnimationFrame(stepPull);
+  if (pullTimer === null) pullTimer = setTimeout(stepPull, 16);
+}
+
+function stepPull() {
+  if (pull.raf !== null) {
+    cancelAnimationFrame(pull.raf);
+    pull.raf = null;
+  }
+  if (pullTimer !== null) {
+    clearTimeout(pullTimer);
+    pullTimer = null;
+  }
+  const now = performance.now();
+  const rest = [];
+  const finished = [];
+  for (const a of pull.anims) {
+    const k = Math.min(1, (now - a.t0) / a.dur);
+    setPartOffset(a.part, a.from.clone().lerp(a.to, easeOutCubic(k)));
+    if (k < 1) rest.push(a);
+    else finished.push(a);
+  }
+  pull.anims = rest;
+  if (pull.anims.length) renderScene();
+  else requestRender();
+  for (const a of finished) if (a.done) a.done();
+  if (pull.anims.length) kickPull();
+}
+
+function pickedPart() {
+  return state.parts.find((p) => p.name === state.selected) || null;
+}
+
+function updatePullLabel(busy) {
+  if (!el.pullBtn) return;
+  if (el.resetPullBtn) el.resetPullBtn.disabled = !state.parts.some((p) => p.offset.lengthSq() > 1e-6);
+  const part = pickedPart();
+  const out = !!part && part.offset.lengthSq() > 1e-6;
+  if (busy) {
+    el.pullBtn.textContent = "移动中…";
+    el.pullBtn.disabled = true;
+    return;
+  }
+  el.pullBtn.textContent = out ? "收回选中件" : "拉出选中件";
+  el.pullBtn.disabled = !part;
+}
+
+function togglePull() {
+  const part = pickedPart();
+  if (!part) return;
+  const out = part.offset.lengthSq() > 1e-6;
+  updatePullLabel(true);
+  if (out) {
+    animatePull(part, new THREE.Vector3(), 520, () => {
+      pull.activeName = null;
+      updatePullLabel();
+    });
+  } else {
+    animatePull(part, part.pullDir.clone().multiplyScalar(part.pullDist), 640, () => {
+      pull.activeName = part.name;
+      updatePullLabel();
+    });
+  }
+}
+
+function resetPulls(silent) {
+  const targets = state.parts.filter((p) => p.offset.lengthSq() > 0);
+  pull.activeName = null;
+  if (silent) {
+    for (const p of targets) setPartOffset(p, new THREE.Vector3());
+    requestRender();
+    updatePullLabel();
+    return;
+  }
+  if (!targets.length) {
+    updatePullLabel();
+    return;
+  }
+  let left = targets.length;
+  for (const p of targets) {
+    animatePull(p, new THREE.Vector3(), 420, () => {
+      left -= 1;
+      if (left <= 0) updatePullLabel();
+    });
+  }
+}
+
+// 画布上的单点拾取，拖拽和点选共用
+function pickPart(e) {
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return null;
+  const pixelX = (e.clientX - rect.left) * canvas.width / rect.width;
+  const localX = view.rightStart && pixelX >= view.rightStart ? pixelX - view.rightStart : pixelX;
+  if (localX < 0 || localX >= view.paneWidth) return null;
+  const mouse = new THREE.Vector2(
+    (localX / view.paneWidth) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  raycaster.setFromCamera(mouse, camera);
+  root.updateMatrixWorld(true);
+  const hits = raycaster.intersectObjects(state.parts.map((p) => p.toon), false);
+  if (!hits.length) return null;
+  const name = hits[0].object.name;
+  return state.parts.find((p) => p.name === name) || null;
 }
 
 function refreshView() {
@@ -419,10 +608,12 @@ function onModelLoaded(obj) {
 
   fitCamera();
   invalidateSilhouettes();
+  computePullTargets();
   state.selected ??= state.parts[0]?.name ?? null;
   renderList();
   refreshView();
   updateStats();
+  updatePullLabel();
 }
 
 function showLoadError() {
@@ -447,31 +638,75 @@ function loadModel(name) {
   }
 }
 
-// 点击拾取零件，拖动超过 6 像素视为旋转操作
+// 点击拾取零件，拖动超过 6 像素视为旋转操作；按在已选中的零件上则是把它拖出来
 let downPos = null;
 canvas.addEventListener("pointerdown", (e) => {
   downPos = { x: e.clientX, y: e.clientY };
+  if (e.button !== 0 || !state.parts.length) return;
+  const part = pickPart(e);
+  if (!part || part.name !== state.selected) return;
+  pull.dragging = { part, x: e.clientX, y: e.clientY, start: part.offset.clone() };
+  // 拖零件时先关掉相机控制，避免边拖零件边转场景
+  controls.enabled = false;
+  canvas.style.cursor = "grabbing";
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch (err) {
+    /* 指针捕获不可用时仍可依靠冒泡事件 */
+  }
 });
+
+const dragRight = new THREE.Vector3();
+const dragUp = new THREE.Vector3();
+const dragNext = new THREE.Vector3();
+
+canvas.addEventListener("pointermove", (e) => {
+  const d = pull.dragging;
+  if (!d) return;
+  const rect = canvas.getBoundingClientRect();
+  const h = rect.height || 1;
+  const dist = camera.position.distanceTo(controls.target);
+  // 屏幕像素换算成世界单位，缩放远近都能保持手感一致
+  const worldPerPx = (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / h / (camera.zoom || 1);
+  dragRight.setFromMatrixColumn(camera.matrixWorld, 0);
+  dragUp.setFromMatrixColumn(camera.matrixWorld, 1);
+  dragNext
+    .copy(d.start)
+    .addScaledVector(dragRight, (e.clientX - d.x) * worldPerPx)
+    .addScaledVector(dragUp, -(e.clientY - d.y) * worldPerPx);
+  const limit = d.part.maxPull || 1;
+  if (dragNext.length() > limit) dragNext.setLength(limit);
+  setPartOffset(d.part, dragNext);
+  requestRender();
+});
+
 canvas.addEventListener("pointerup", (e) => {
+  if (pull.dragging) {
+    pull.dragging = null;
+    controls.enabled = true;
+    canvas.style.cursor = "";
+    try {
+      canvas.releasePointerCapture(e.pointerId);
+    } catch (err) {
+      /* 忽略 */
+    }
+    downPos = null;
+    updatePullLabel();
+    requestRender();
+    return;
+  }
   if (!downPos) return;
   const dx = e.clientX - downPos.x;
   const dy = e.clientY - downPos.y;
   downPos = null;
   if (Math.hypot(dx, dy) > 6) return;
 
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width === 0 || rect.height === 0) return;
-  const pixelX = (e.clientX - rect.left) * canvas.width / rect.width;
-  const localX = view.rightStart && pixelX >= view.rightStart ? pixelX - view.rightStart : pixelX;
-  if (localX < 0 || localX >= view.paneWidth) return;
-  const mouse = new THREE.Vector2(
-    (localX / view.paneWidth) * 2 - 1,
-    -((e.clientY - rect.top) / rect.height) * 2 + 1
-  );
-  raycaster.setFromCamera(mouse, camera);
-  const hits = raycaster.intersectObjects(state.parts.map((p) => p.toon), false);
-  if (hits.length) selectPart(hits[0].object.name);
+  const part = pickPart(e);
+  if (part) selectPart(part.name);
 });
+
+el.pullBtn.addEventListener("click", togglePull);
+el.resetPullBtn.addEventListener("click", () => resetPulls(false));
 
 el.model.addEventListener("change", (e) => loadModel(e.target.value));
 el.mode.addEventListener("change", (e) => {
@@ -534,6 +769,16 @@ function updateViewLayout() {
 }
 
 function renderScene() {
+  try {
+    renderSceneInner();
+  } catch (e) {
+    // 单帧失败不要把 pendingFrame 卡死，否则后续所有重绘都排不进来
+    pendingFrame = null;
+    console.error(e);
+  }
+}
+
+function renderSceneInner() {
   if (silhouettesDirty && edgeStyles.silhouette.visible) {
     updateSilhouettes();
     silhouettesDirty = false;
@@ -740,6 +985,9 @@ async function runBatch() {
 
   el.batchBtn.disabled = true;
   el.shot.disabled = true;
+  el.pullBtn.disabled = true;
+  el.resetPullBtn.disabled = true;
+  resetPulls(true);
   el.batchBarWrap.hidden = false;
   el.batchText.hidden = false;
   setBatchProgress(0, jobs.length, "准备中，共 " + jobs.length + " 张");
@@ -846,6 +1094,8 @@ async function runBatch() {
     refreshView();
     el.batchBtn.disabled = false;
     el.shot.disabled = false;
+    el.resetPullBtn.disabled = false;
+    updatePullLabel();
   }
 }
 
