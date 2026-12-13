@@ -1,6 +1,7 @@
 import { MathUtils, Triangle, Vector3 } from "three";
 
 export const EDGE_TYPES = { crease: 0, boundary: 1, silhouette: 2 };
+const GRAZING_SINE = Math.sin(MathUtils.degToRad(0.05));
 
 // GLB and OBJ can split vertices at normal or UV seams. Match by position within each part.
 export function buildEdgeTopology(geometry) {
@@ -15,6 +16,7 @@ export function buildEdgeTopology(geometry) {
     [x - origin.x, y - origin.y, z - origin.z].map((value) => Math.round(value / tolerance)).join(",")
   );
   const edges = new Map();
+  const faces = [];
   const triangle = new Triangle();
   const normal = new Vector3();
   const triangleIndices = [0, 0, 0];
@@ -29,6 +31,8 @@ export function buildEdgeTopology(geometry) {
     triangle.set(vertices[a], vertices[b], vertices[c]).getNormal(normal);
     if (normal.lengthSq() === 0) continue;
     const faceNormal = normal.clone();
+    const faceIndex = faces.length;
+    faces.push({ normal: faceNormal, point: vertices[a] });
 
     for (let corner = 0; corner < 3; corner++) {
       const from = triangleIndices[corner];
@@ -36,26 +40,26 @@ export function buildEdgeTopology(geometry) {
       const key = keys[from] < keys[to] ? keys[from] + "|" + keys[to] : keys[to] + "|" + keys[from];
       let edge = edges.get(key);
       if (!edge) {
-        edge = { from: vertices[from], to: vertices[to], normals: [], minDot: 1 };
+        edge = { from: vertices[from], to: vertices[to], faces: [], minDot: 1 };
         edges.set(key, edge);
       }
-      for (const adjacent of edge.normals) {
-        edge.minDot = Math.min(edge.minDot, faceNormal.dot(adjacent));
+      for (const adjacent of edge.faces) {
+        edge.minDot = Math.min(edge.minDot, faceNormal.dot(faces[adjacent].normal));
       }
-      edge.normals.push(faceNormal);
+      edge.faces.push(faceIndex);
     }
   }
 
   const shared = [];
   const boundary = [];
   for (const edge of edges.values()) {
-    if (edge.normals.length === 1) {
+    if (edge.faces.length === 1) {
       boundary.push(...edge.from.toArray(), ...edge.to.toArray());
     } else {
       shared.push(edge);
     }
   }
-  return { shared, boundary: new Float32Array(boundary) };
+  return { shared, faces, bounds: geometry.boundingBox.clone(), boundary: new Float32Array(boundary) };
 }
 
 export function getCreasePositions(topology, angleDeg) {
@@ -69,13 +73,23 @@ export function getCreasePositions(topology, angleDeg) {
   return new Float32Array(positions);
 }
 
-export function writeSilhouettePositions(topology, cameraPosition, positions) {
+export function writeSilhouettePositions(topology, cameraPosition, positions, history = null) {
+  const { faces, bounds } = topology;
+  const signs = history ?? new Int8Array(faces.length);
+  // 用到包围盒的最近距离限制迟滞范围。共面三角形共用尺度，近景自动收窄。
+  const margin = history ? bounds.distanceToPoint(cameraPosition) * GRAZING_SINE : 0;
   const toCamera = new Vector3();
+  for (let i = 0; i < faces.length; i++) {
+    const { normal, point } = faces[i];
+    const distance = normal.dot(toCamera.subVectors(cameraPosition, point));
+    // 每个面只判定一次，防止它的三条边在临界角各自翻转。首帧按真实朝向初始化。
+    if (signs[i] && Math.abs(distance) < margin) continue;
+    signs[i] = distance >= 0 ? 1 : -1;
+  }
   let offset = 0;
   for (const edge of topology.shared) {
-    toCamera.subVectors(cameraPosition, edge.from);
-    const firstFacesCamera = edge.normals[0].dot(toCamera) >= 0;
-    if (edge.normals.some((normal) => (normal.dot(toCamera) >= 0) !== firstFacesCamera)) {
+    const first = signs[edge.faces[0]];
+    if (edge.faces.some((index) => signs[index] !== first)) {
       edge.from.toArray(positions, offset);
       edge.to.toArray(positions, offset + 3);
       offset += 6;

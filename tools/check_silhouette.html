@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>外轮廓稳定性复测</title>
+<style>
+  body { margin: 6vh auto; padding: 0 20px; max-width: 760px; background: #f4f2ed; color: #1c2228;
+    font: 15px/1.7 system-ui, "Microsoft YaHei", sans-serif }
+  h1 { font-size: 26px; margin: 16px 0 0 }
+  h2 { font-size: 17px; margin: 26px 0 8px }
+  a { color: #265daf }
+  section { background: white; padding: 12px 22px 24px; border-radius: 12px }
+  .row { display: grid; grid-template-columns: 48px 1fr 76px; align-items: center; gap: 12px; margin: 10px 0 }
+  .row b { text-align: right; font-variant-numeric: tabular-nums }
+  .track { display: flex; height: 28px; border-radius: 4px; overflow: hidden }
+  i { flex: 1; background: #e6ebef }
+  i.changed { background: #ba491e }
+  #result { font-weight: bold; color: #176046 }
+  #result.fail { color: #aa3016 }
+</style>
+<a href="../cartoon_line_viewer.html">返回查看器</a>
+<h1>外轮廓稳定性复测</h1>
+<p>使用书桌的 DeskTop 网格，在完全相同的相机路径上比较「稳定外轮廓」开关。每格表示相邻两次采样，橙色表示外轮廓线段集合发生变化，灰色表示保持不变。</p>
+<section>
+  <div id="charts"></div>
+  <p id="result" role="status">正在载入书桌模型…</p>
+  这里统计几何线段的变化次数，不直接测量屏幕像素或帧率。
+</section>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://fastly.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://fastly.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+const result = document.getElementById("result");
+const charts = document.getElementById("charts");
+
+function plot(label, changes) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const track = document.createElement("div");
+  track.className = "track";
+  for (const change of changes) {
+    const tick = document.createElement("i");
+    if (change) tick.className = "changed";
+    track.append(tick);
+  }
+  const total = document.createElement("b");
+  total.textContent = changes.filter(Boolean).length + " 次";
+  row.append(label, track, total);
+  charts.append(row);
+}
+
+try {
+  const { Vector3 } = await import("three");
+  const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+  const { buildEdgeTopology, writeSilhouettePositions } = await import("../core/edgeClassify.js");
+  const { scene } = await new GLTFLoader().loadAsync("../models/desk_complex.glb");
+  const desk = scene.getObjectByName("DeskTop");
+  desk.updateWorldMatrix(true, false);
+  const topology = buildEdgeTopology(desk.geometry.clone().applyMatrix4(desk.matrixWorld));
+  const center = topology.bounds.getCenter(new Vector3());
+  const eye = center.clone().add(new Vector3(0.5, 0, 3));
+
+  function measure(heights, stable) {
+    const history = stable ? new Int8Array(topology.faces.length) : null;
+    const lines = new Float32Array(topology.shared.length * 6);
+    const samples = heights.map((dy) => {
+      eye.y = topology.bounds.max.y + dy;
+      const n = writeSilhouettePositions(topology, eye, lines, history);
+      return lines.subarray(0, 6 * n).join(",");
+    });
+    const changes = samples.slice(1).map((value, i) => value !== samples[i]);
+    plot(stable ? "开启" : "关闭", changes);
+    return { changes: changes.filter(Boolean).length, last: samples.at(-1) };
+  }
+
+  function check(title, heights, rawCount, stableCount) {
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    charts.append(heading);
+    const raw = measure(heights, false);
+    const stable = measure(heights, true);
+    return raw.changes === rawCount && stable.changes === stableCount && raw.last === stable.last;
+  }
+
+  const jitter = check("微动 · 在桌面上下 0.7 毫米间交替 61 帧",
+    Array.from({ length: 61 }, (_, i) => i % 2 ? -0.0007 : 0.0007), 60, 0);
+  const sweep = check("正常移动 · 从桌面下方 10 毫米连续移到上方 10 毫米",
+    Array.from({ length: 201 }, (_, i) => (i - 100) * 0.0001), 1, 1);
+  if (!jitter || !sweep) throw new Error("切换次数或最终轮廓与预期不一致。");
+  result.textContent = "通过 · 反复微动时轮廓保持稳定，正常跨过桌面时两组都只切换一次，最终轮廓一致。";
+} catch (error) {
+  result.className = "fail";
+  result.textContent = "复测未通过或加载失败。" + error.message;
+}
+</script>
+</html>

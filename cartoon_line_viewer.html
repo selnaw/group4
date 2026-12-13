@@ -99,6 +99,9 @@
 
   <section>
     <h2>边缘类型</h2>
+    <label class="row" title="减轻视角微动时外轮廓的反复切换。批量出图始终按固定视角独立计算。">
+      稳定外轮廓<input type="checkbox" id="stableOutline" checked />
+    </label>
     <div class="edge-settings" id="edgeSettings">
       <span>显示</span><span>线宽 (px)</span><span>不透明度</span>
       <label><input type="checkbox" data-edge="silhouette" data-setting="visible" checked />外轮廓</label>
@@ -289,6 +292,7 @@ const el = {
   statHigh: document.getElementById("statHigh"),
   statBoundary: document.getElementById("statBoundary"),
   edgeSettings: document.getElementById("edgeSettings"),
+  stableOutline: document.getElementById("stableOutline"),
   shot: document.getElementById("shot"),
   pullBtn: document.getElementById("pullBtn"),
   resetPullBtn: document.getElementById("resetPullBtn"),
@@ -410,6 +414,7 @@ function buildPart(name, geo, idx, tint) {
   state.parts.push({
     name, geo, group, toon, silhouette, boundary, lowLine, highLine, baseColor, topology,
     silhouetteDirty: true,
+    faceHistory: new Int8Array(topology.faces.length),
     offset: new THREE.Vector3(),
     pullDir: new THREE.Vector3(0, 1, 0),
     pullDist: 1,
@@ -891,13 +896,13 @@ function rebuildCreases(angle, line) {
 }
 
 const localEye = new THREE.Vector3();
-function updateSilhouettes() {
+function updateSilhouettes(stabilize) {
   if (!edgeStyles.silhouette.visible) return;
   for (const part of state.parts) {
     if (!silhouettesDirty && !part.silhouetteDirty) continue;
     // 拓扑保留在零件局部坐标系中，取放后需在同一坐标系判断相邻面的朝向。
     part.group.worldToLocal(localEye.copy(camera.position));
-    updateSilhouetteLine(part.silhouette, part.topology, localEye);
+    updateSilhouetteLine(part.silhouette, part.topology, localEye, stabilize ? part.faceHistory : null);
     part.silhouetteDirty = false;
   }
   silhouettesDirty = false;
@@ -1917,8 +1922,17 @@ el.mode.addEventListener("change", (e) => {
   refreshView();
 });
 
+function resetSilhouetteHistory() {
+  for (const part of state.parts) part.faceHistory.fill(0);
+  invalidateSilhouettes();
+}
+
+el.stableOutline.addEventListener("change", resetSilhouetteHistory);
 el.edgeSettings.addEventListener("change", (e) => {
   updateEdgeSetting(e.target);
+  if (e.target.dataset.edge === "silhouette" && e.target.dataset.setting === "visible") {
+    resetSilhouetteHistory();
+  }
   refreshView();
 });
 
@@ -1982,8 +1996,8 @@ function renderScene() {
   }
 }
 
-function renderSceneInner() {
-  updateSilhouettes();
+function renderSceneInner(stabilize = el.stableOutline.checked) {
+  updateSilhouettes(stabilize);
   renderer.setViewport(view.left);
   if (!view.rightStart) {
     renderer.render(scene, camera);
@@ -2259,7 +2273,8 @@ async function renderBatchJobs(jobs) {
       fitView(job.v.dir, job.v.up);
       silhouettesDirty = true;
       applyMode();
-      renderSceneInner();
+      // 同一实验视角的结果不能依赖上一张图的观察方向。
+      renderSceneInner(false);
 
       const dataUrl = canvas.toDataURL("image/png");
       const base = job.m.file.replace(/\.[^.]+$/, "");

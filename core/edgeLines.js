@@ -39,8 +39,8 @@ export function createSilhouetteLine(topology, material) {
   return line;
 }
 
-export function updateSilhouetteLine(line, topology, cameraPosition) {
+export function updateSilhouetteLine(line, topology, cameraPosition, history = null) {
   const buffer = line.geometry.attributes.instanceStart.data;
-  line.geometry.instanceCount = writeSilhouettePositions(topology, cameraPosition, buffer.array);
+  line.geometry.instanceCount = writeSilhouettePositions(topology, cameraPosition, buffer.array, history);
   buffer.needsUpdate = true;
 }
