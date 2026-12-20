@@ -67,9 +67,6 @@
       <option value="mechanical_complex.glb">mechanical_complex.glb — 齿轮箱（9 零件，遮挡）</option>
       <option value="furniture.obj">furniture.obj — 简易家具（8 零件，备用）</option>
     </select>
-    <div class="row" style="margin-top:8px"><button id="objPick" style="flex:1">导入 OBJ 模型</button></div>
-    <input id="objFile" type="file" accept=".obj" hidden />
-    <div class="note" id="objNote">导入任意 OBJ 进来自动拆零件。有 o / g 分组的按分组认，整块没分组的按连通块自动拆开，进来就能在列表里点选、跟着拆解演示走。</div>
   </section>
 
   <section>
@@ -1132,7 +1129,6 @@ function startScene(name) {
 
 async function loadModel(name) {
   if (batchRunning) return;
-  if (name === "__obj__") return loadObjEntry();
   const version = beginLoad("model");
   try {
     if (name === "__image__" || name === "__hull__") {
@@ -1153,148 +1149,6 @@ async function loadModel(name) {
     endLoad(version);
   }
 }
-
-// ===== 外部 OBJ 导入：有 o / g 段就按段分，没有就按连通块自动拆零件 =====
-let lastObjText = null;
-let lastObjName = "";
-let lastSplitInfo = "";
-
-// 一整块没有分组的网格，按「顶点重合 → 三角形连成一片」拆成互不相连的块。
-// 顶点坐标四舍五入到 1e-4 当焊接容差，正常的导出精度够用，又不会把分开的两件缝在一起。
-function componentsOfGeometry(geo) {
-  const g = geo.index ? geo.toNonIndexed() : geo.clone();
-  const pos = g.attributes.position;
-  const count = pos.count;
-  const triCount = Math.floor(count / 3);
-  if (!triCount) return [];
-  const q = 1e4;
-  const key = new Map();
-  const wid = new Int32Array(count);
-  for (let i = 0; i < count; i++) {
-    const k = Math.round(pos.getX(i) * q) + "_" + Math.round(pos.getY(i) * q) + "_" + Math.round(pos.getZ(i) * q);
-    let id = key.get(k);
-    if (id === undefined) { id = key.size; key.set(k, id); }
-    wid[i] = id;
-  }
-  const parent = new Int32Array(key.size);
-  for (let i = 0; i < parent.length; i++) parent[i] = i;
-  const find = (a) => {
-    while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; }
-    return a;
-  };
-  const union = (a, b) => {
-    a = find(a); b = find(b);
-    if (a !== b) parent[b] = a;
-  };
-  for (let t = 0; t < triCount; t++) {
-    union(wid[t * 3], wid[t * 3 + 1]);
-    union(wid[t * 3 + 1], wid[t * 3 + 2]);
-  }
-  const buckets = new Map();
-  for (let t = 0; t < triCount; t++) {
-    const r = find(wid[t * 3]);
-    let arr = buckets.get(r);
-    if (!arr) { arr = []; buckets.set(r, arr); }
-    arr.push(t);
-  }
-  const geoms = [];
-  for (const tris of buckets.values()) {
-    if (tris.length < 3) continue;   // 几个三角面的碎片不当零件
-    const out = new Float32Array(tris.length * 9);
-    for (let i = 0; i < tris.length; i++) {
-      for (let v = 0; v < 3; v++) {
-        const vi = tris[i] * 3 + v;
-        out[i * 9 + v * 3] = pos.getX(vi);
-        out[i * 9 + v * 3 + 1] = pos.getY(vi);
-        out[i * 9 + v * 3 + 2] = pos.getZ(vi);
-      }
-    }
-    const ng = new THREE.BufferGeometry();
-    ng.setAttribute("position", new THREE.BufferAttribute(out, 3));
-    ng.computeVertexNormals();
-    geoms.push({ geo: ng, tris: tris.length });
-  }
-  geoms.sort((a, b) => b.tris - a.tris);
-  return geoms;
-}
-
-async function loadObjEntry() {
-  if (!lastObjText) return;
-  const version = beginLoad("model");
-  try {
-    startScene("__obj__");
-    const obj = new OBJLoader().parse(lastObjText);
-    if (version !== loadVersion) return;
-    const meshes = [];
-    obj.traverse((o) => { if (o.isMesh) meshes.push(o); });
-    let comps = [];
-    if (meshes.length === 1 && meshes[0].geometry) {
-      // 整块网格没有分组信息，自己按连通块拆
-      const geo = meshes[0].geometry.clone();
-      meshes[0].updateWorldMatrix(true, false);
-      geo.applyMatrix4(meshes[0].matrixWorld);
-      comps = componentsOfGeometry(geo);
-    }
-    if (comps.length > 1) {
-      const MAXP = 120;
-      if (comps.length > MAXP) {
-        const tail = comps.slice(MAXP - 1);
-        let n = 0;
-        tail.forEach((c) => { n += c.geo.attributes.position.array.length; });
-        const merged = new Float32Array(n);
-        let off = 0;
-        tail.forEach((c) => {
-          merged.set(c.geo.attributes.position.array, off);
-          off += c.geo.attributes.position.array.length;
-        });
-        const ng = new THREE.BufferGeometry();
-        ng.setAttribute("position", new THREE.BufferAttribute(merged, 3));
-        ng.computeVertexNormals();
-        comps = comps.slice(0, MAXP - 1).concat([{ geo: ng, tris: 0 }]);
-      }
-      comps.forEach((c, i) => {
-        buildPart("Part_" + String(i + 1).padStart(2, "0"), c.geo, i);
-      });
-      lastSplitInfo = "这份 OBJ 没有分组信息，按连通块自动拆成 " + comps.length + " 个零件。";
-    } else {
-      buildMeshParts(obj);
-      lastSplitInfo = "按 OBJ 里自带的 o / g 段分组，得到 " + state.parts.length + " 个零件。";
-    }
-    finishModel();
-    const note = document.getElementById("objNote");
-    if (note) note.textContent = "已导入 " + lastObjName + "。" + lastSplitInfo + "点列表里的件看强调关系，用「拆解演示」看按什么顺序拆。";
-  } catch (err) {
-    if (version !== loadVersion) return;
-    clearScene();
-    showError("<div><b>OBJ 解析失败</b><br />" + (err && err.message ? err.message : err) + "</div>");
-  } finally {
-    endLoad(version);
-  }
-}
-
-const objFileInput = document.getElementById("objFile");
-document.getElementById("objPick").addEventListener("click", () => objFileInput.click());
-objFileInput.addEventListener("change", async (e) => {
-  const f = e.target.files && e.target.files[0];
-  e.target.value = "";
-  if (!f) return;
-  try {
-    lastObjText = await f.text();
-    lastObjName = f.name.replace(/\.obj$/i, "");
-    let opt = el.model.querySelector('option[value="__obj__"]');
-    if (!opt) {
-      opt = document.createElement("option");
-      opt.value = "__obj__";
-      el.model.appendChild(opt);
-    }
-    opt.textContent = lastObjName + ".obj — 导入中…";
-    await loadObjEntry();
-    opt.textContent = lastObjName + ".obj — 导入（" + state.parts.length + " 件）";
-    el.model.value = "__obj__";
-  } catch (err) {
-    showError("<div><b>OBJ 读取失败</b><br />" + (err && err.message ? err.message : err) + "</div>");
-  }
-});
 
 // ===== 图像建模：图片 -> 色块连通域 -> 轮廓 -> 挤出成可拆零件 =====
 const IMG = {
