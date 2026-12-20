@@ -449,6 +449,12 @@ function clearScene() {
 }
 
 function buildPart(name, geo, idx, tint) {
+  // Selection and adjacency use the name as a key. Imported OBJ groups may
+  // repeat a name, so assign a stable, distinct key before creating the part.
+  const baseName = name || "Part_" + (idx + 1);
+  name = baseName;
+  let suffix = 2;
+  while (state.parts.some((part) => part.name === name)) name = baseName + "_" + suffix++;
   const group = new THREE.Group();
   group.name = name;
 
@@ -1218,7 +1224,7 @@ function componentsOfGeometry(geo) {
   }
   const geoms = [];
   for (const tris of buckets.values()) {
-    if (tris.length < 3) continue;   // 几个三角面的碎片不当零件
+    // Even one or two triangles can be a valid panel. Keep every component.
     const out = new Float32Array(tris.length * 9);
     for (let i = 0; i < tris.length; i++) {
       for (let v = 0; v < 3; v++) {
@@ -1269,7 +1275,13 @@ async function loadObjEntry() {
         const ng = new THREE.BufferGeometry();
         ng.setAttribute("position", new THREE.BufferAttribute(merged, 3));
         ng.computeVertexNormals();
-        comps = comps.slice(0, MAXP - 1).concat([{ geo: ng, tris: 0 }]);
+        comps = comps.slice(0, MAXP - 1).concat([{ geo: ng, tris: tail.reduce((sum, c) => sum + c.tris, 0) }]);
+      }
+      const inputTriangles = meshes[0].geometry.index
+        ? meshes[0].geometry.index.count / 3
+        : meshes[0].geometry.attributes.position.count / 3;
+      if (comps.reduce((sum, c) => sum + c.tris, 0) !== inputTriangles) {
+        throw new Error("拆分前后三角面数量不一致，请检查 OBJ 文件");
       }
       comps.forEach((c, i) => {
         buildPart("Part_" + String(i + 1).padStart(2, "0"), c.geo, i);
