@@ -23,8 +23,11 @@
 | GLTFLoader | 随 Three.js examples | MIT | 读取 GLB | https://threejs.org/examples/ |
 | OBJLoader | 随 Three.js examples | MIT | 读取备用 OBJ | https://threejs.org/examples/ |
 | LineSegments2、LineMaterial | 随 Three.js examples | MIT | 绘制可调宽度的线段 | https://github.com/mrdoob/three.js/tree/r160/examples/jsm/lines |
+| JSZip | 3.10.1 | MIT 或 GPLv3 | 浏览器内打包批量导出 ZIP | https://github.com/Stuk/jszip |
 
-通过 jsDelivr CDN 以 importmap 方式引入，未做本地打包。
+最终演示使用固定版本文件，保存在 `vendor/`。Three.js 通过 import map 加载，
+JSZip 通过相对路径动态导入。许可证随依赖保存在 `vendor/three/LICENSE` 和
+`vendor/jszip/LICENSE.markdown`，演示时不需要访问 CDN。
 
 ## 三、算法与论文依据
 

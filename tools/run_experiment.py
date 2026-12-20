@@ -22,8 +22,16 @@ MODES = ["outline", "uniform", "emphasis", "compare"]
 def serve(route):
     # 仅在浏览器内拦截本地文件请求，无需起服务器或开放端口。
     name = urlparse(route.request.url).path.lstrip("/")
-    if re.fullmatch(r"cartoon_line_viewer\.html|core/\w+\.js|models/\w+\.glb|experiments/measure\.js", name):
-        mime = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".glb": "model/gltf-binary"}
+    local_pattern = (
+        r"cartoon_line_viewer\.html|core/\w+\.js|models/\w+\.glb|experiments/measure\.js|"
+        r"vendor/three/three\.module\.js|vendor/three/addons/[\w/-]+\.js|vendor/jszip/jszip\.js"
+    )
+    if re.fullmatch(local_pattern, name):
+        mime = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript",
+            ".glb": "model/gltf-binary",
+        }
         route.fulfill(path=ROOT / name, content_type=mime[Path(name).suffix])
     else:
         route.fulfill(status=404)

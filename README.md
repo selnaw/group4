@@ -1,7 +1,6 @@
 # 交互式卡通线稿查看器
 
-> 计算机图形学 Final Project · EX1-Team 4 · 2.5 星档「现有 CG 算法的新应用」
-> 答辩 2026-12-17 / 18 · 最终报告 2026-12-20
+> 计算机图形学 Final Project · EX1-Team 4 ·
 
 把三维装配模型渲染成卡通线稿，帮读者在十秒内回答三个问题：
 
@@ -10,6 +9,15 @@
 - 它和周围哪些零件相接、怎么装上去？
 
 ---
+
+
+## 最终整合版本
+
+- 双击 `StartFinalDemo.cmd` 启动（需要 Python 3.10+），或执行 `python -m http.server 8000` 后访问 `http://127.0.0.1:8000/cartoon_line_viewer.html`。
+- 查看器与批量出图使用 `vendor/` 本地依赖，不需要访问 CDN。
+- 包含 v6 的 OBJ 导入、按现有网格分组或几何连通块拆分、导入模型重新取景，以及原有交互、三视图重建和实验功能。
+- OBJ 样例见 `test_furniture/`；原始上传包见 `archives/cartoon_line_viewer_import_v6.zip`。原包为历史快照，运行时请使用仓库根目录的页面。
+- 导入与整合范围、已知限制见 [OBJ 导入说明](docs/OBJ_Import_Integration.md)。
 
 ## 一、项目简介
 
@@ -37,13 +45,10 @@
 
 ## 三、项目定位（2.5 星档）
 
-这一条全组必须统一口径，报告和答辩都按这个说法。
 
 **使用现成算法。** 当前按相邻面的朝向提取外轮廓，按法线夹角提取折痕，按面邻接关系识别边界，并使用卡通色阶着色。各项技术的来源在报告里逐条标注。 [多边形轮廓算法综述](https://doi.org/10.1109/MCG.2003.1210862)
 
 **新的是应用与规则**：把上述技术用到「分步零件讲解」这个场景，并加一条按选中零件动态调整边缘阈值与透明度的规则，再用对比图和被试实验量化它是否真的帮到读者。
-
-**禁止的表述**：「我们提出了新的边缘提取算法」「我们改进了 NPR 模型」。一旦这样写，评委会按 3 星标准审，而我们没有对应的算法贡献。
 
 ---
 
@@ -128,7 +133,9 @@ python tools/analyze_study.py experiments/private/raw --out experiments/private/
 
 ### 一条命令复现实验
 
-在包含 `cartoon_line_viewer.html` 的目录执行。首次使用需要 Python 3.10+、Chrome 和能访问 Three.js CDN 的网络。
+在包含 `cartoon_line_viewer.html` 的目录执行。首次使用需要 Python 3.10+ 和
+Chrome；查看器运行时使用 `vendor/` 本地依赖，不需要访问 CDN。安装实验脚本的
+Python 依赖时仍需网络。
 
 ```powershell
 python -m pip install -r tools/requirements-experiment.txt
@@ -339,8 +346,10 @@ Metrics {
 ### 7.4 文件与目录
 
 ```
-new-chat/
+group4/
 ├── cartoon_line_viewer.html      查看器主程序（单文件，含全部前端功能）
+├── StartFinalDemo.cmd             双击启动本地服务并打开离线演示
+├── vendor/                        Three.js 与 JSZip 固定版本运行时
 ├── core/
 │   ├── edgeClassify.js           边的邻接关系、折痕、边界与外轮廓
 │   └── edgeLines.js              线段几何、线材质与深度设置
@@ -415,7 +424,7 @@ GLB / OBJ 加载
 
 | 类别 | 选型 | 说明 |
 | --- | --- | --- |
-| 渲染 | Three.js 0.160.0 | 通过 importmap 从 jsDelivr 加载，不引入打包工具 |
+| 渲染 | Three.js 0.160.0 | 通过 importmap 加载 `vendor/` 本地固定版本，不引入打包工具 |
 | 模型格式 | glTF Binary（GLB） | OBJ 仅作备用，无材质与层级 |
 | 建模 | Blender 5.0.1 | 安装路径 `D:\blender\blender.exe` |
 | 脚本 | Python 3.13 + bpy | 批量建模、改名、导出、渲染预览 |
@@ -426,12 +435,17 @@ GLB / OBJ 加载
 
 ### 8.4 运行方式
 
+最终演示可直接双击项目根目录的 `StartFinalDemo.cmd`。脚本会自动选择
+`127.0.0.1` 上的可用端口、打开浏览器，并在退出时停止本地服务。运行时文件都在
+`vendor/`，现场不需要网络。
+
+需要手动启动时，在项目根目录执行：
+
 ```powershell
-cd "C:\Users\wyx04\Doubao\chats\2026-11-24\new-chat"
-python -m http.server 8000
+python -m http.server 8000 --bind 127.0.0.1
 ```
 
-浏览器打开 `http://localhost:8000/cartoon_line_viewer.html`，端口占用时换 8010。
+浏览器打开 `http://127.0.0.1:8000/cartoon_line_viewer.html`，端口占用时换 8010。
 
 Blender 侧批量操作：
 

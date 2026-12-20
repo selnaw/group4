@@ -1,7 +1,14 @@
 # 把画布录屏 + 版式底图 + 说明卡片 + 6 段旁白合成 1600x900 演示视频
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $tmp = Join-Path $root "_tmp_record"
-$ff = "C:\Users\wyx04\AppData\Local\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\site-packages\imageio_ffmpeg\binaries\ffmpeg-win-x86_64-v9.0.2.exe"
+$ff = $env:FFMPEG_BIN
+if (-not $ff) {
+  $command = Get-Command ffmpeg -ErrorAction SilentlyContinue
+  if ($command) { $ff = $command.Source }
+}
+if (-not $ff -or -not (Test-Path -LiteralPath $ff)) {
+  throw "ffmpeg was not found. Install it, or set FFMPEG_BIN to ffmpeg.exe."
+}
 
 $vid = Join-Path $tmp "demo.mp4"
 $bg = Join-Path $tmp "bg.png"

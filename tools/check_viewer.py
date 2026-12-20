@@ -83,8 +83,13 @@ def run():
         browser = pw.chromium.launch(channel="chrome", args=["--disable-background-timer-throttling"])
         page = browser.new_page(viewport={"width": 1900, "height": 1000}, device_scale_factor=1)
         errors = []
+        external_requests = []
         page.on("pageerror", lambda err: errors.append(str(err)))
+        page.on("request", lambda req: external_requests.append(req.url)
+                if not req.url.startswith("http://127.0.0.1/") else None)
         page.set_default_timeout(6500)
+        # 最终演示依赖必须来自本地 vendor，测试故意阻断所有 HTTPS 请求。
+        page.route("https://**", lambda route: route.abort())
         page.route("http://127.0.0.1/**", instrument)
         page.goto("http://127.0.0.1/cartoon_line_viewer.html")
         page.wait_for_selector("#partList button", timeout=60000)
@@ -94,6 +99,14 @@ def run():
           return [c.width,c.height,dbg&&g.getParameter(dbg.UNMASKED_RENDERER_WEBGL)];
         }"""))
         controls_and_recording(page)
+        assert page.evaluate("""async () => {
+          const { default: JSZip } = await import("./vendor/jszip/jszip.js");
+          const zip = new JSZip();
+          zip.file("offline.txt", "ok");
+          const bytes = await zip.generateAsync({ type: "uint8array" });
+          return bytes.byteLength > 0;
+        }""")
+        assert not external_requests, external_requests
         page.wait_for_timeout(500)
         idle = benchmark(page, "idle", 2000)
         assert idle["submissions"] == 0
