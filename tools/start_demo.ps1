@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $required = @(
   "cartoon_line_viewer.html",
+  "core\drawingMask.js",
   "vendor\three\three.module.js",
   "vendor\three\addons\controls\OrbitControls.js",
   "vendor\three\addons\loaders\GLTFLoader.js",

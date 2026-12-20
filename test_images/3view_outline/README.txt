@@ -1,0 +1,1 @@
+Three orthographic closed outlines of a solid box (width 1, depth 0.8, height 1). Select the closed-drawing input mode and load front.png, side.png and top.png into their matching slots. Expected: one solid part, not a wire cage. For the coloured chair example, use ../3view/ with the default solid-mask mode.

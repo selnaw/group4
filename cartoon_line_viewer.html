@@ -95,6 +95,14 @@
   <section>
     <h2>三视图建模</h2>
     <div class="row">
+      <label for="vwInputMode">图像类型</label>
+      <select id="vwInputMode">
+        <option value="solid">色块 / 剪影（保留孔洞）</option>
+        <option value="drawing">封闭线稿（填充内部）</option>
+      </select>
+    </div>
+    <div class="note">黑白轮廓图请选择“封闭线稿”；需保留真实孔洞时使用实心色块 / 剪影。三张图需分别裁出同一物体的正、侧、俯视图，不含尺寸线和文字。</div>
+    <div class="row">
       <button id="vwFront" class="vwbtn" style="flex:1">正视<span class="vwtag" id="vwFrontTag">未选</span></button>
       <button id="vwSide" class="vwbtn" style="flex:1">侧视<span class="vwtag" id="vwSideTag">未选</span></button>
     </div>
@@ -239,6 +247,7 @@
 <script type="module">
 import * as THREE from "three";
 import { createRecorder } from "./core/recorder.js";
+import { fillClosedDrawing } from "./core/drawingMask.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -1660,7 +1669,7 @@ const HULL = {
 };
 
 // 把一张图拆成「前景掩膜 + 按颜色分的连通块」，坐标以整张图为基准
-function analyzeImage(img, maxSide) {
+function analyzeImage(img, maxSide, inputMode = "solid") {
   const nw = img.naturalWidth || img.width;
   const nh = img.naturalHeight || img.height;
   const scale = Math.min(1, maxSide / Math.max(nw, nh));
@@ -1691,7 +1700,7 @@ function analyzeImage(img, maxSide) {
   const bg = samples.map(medianOf);
 
   const total = w * h;
-  const mask = new Uint8Array(total);
+  let mask = new Uint8Array(total);
   let fg = 0;
   for (let p = 0, i = 0; i < total; i++, p += 4) {
     const md = Math.max(
@@ -1704,12 +1713,18 @@ function analyzeImage(img, maxSide) {
       fg++;
     }
   }
+  let drawing = null;
+  if (inputMode === "drawing") {
+    drawing = fillClosedDrawing(mask, w, h);
+    mask = drawing.mask;
+    fg = mask.reduce((sum, value) => sum + value, 0);
+  }
   if (fg < total * 0.01) throw new Error("有一张图几乎是纯色，没找到主体");
   if (fg > total * 0.92) throw new Error("有一张图整张都判成主体，背景要纯色");
 
   const tint = new Int32Array(total);
   for (let p = 0, i = 0; i < total; i++, p += 4) {
-    tint[i] = (data[p] >> 5) * 64 + (data[p + 1] >> 5) * 8 + (data[p + 2] >> 5);
+    tint[i] = drawing ? drawing.labels[i] : (data[p] >> 5) * 64 + (data[p + 1] >> 5) * 8 + (data[p + 2] >> 5);
   }
   const label = new Int32Array(total).fill(-1);
   const all = [];
@@ -1889,9 +1904,10 @@ function pushQuad(buckets, id, axis, dir, s, a, b, w, h) {
 }
 
 function buildHullItems(frontImg, sideImg, topImg) {
-  const F = analyzeImage(frontImg, 560);
-  const S = analyzeImage(sideImg, 560);
-  const T = analyzeImage(topImg, 560);
+  const inputMode = document.getElementById("vwInputMode").value;
+  const F = analyzeImage(frontImg, 560, inputMode);
+  const S = analyzeImage(sideImg, 560, inputMode);
+  const T = analyzeImage(topImg, 560, inputMode);
   HULL.debug = [];
 
   const fw = F.box.maxX - F.box.minX + 1;
@@ -2054,7 +2070,7 @@ async function rebuildFromViews() {
     showGeneratedModel("__hull__");
     const ms = Math.round(performance.now() - t0);
     document.body.dataset.hullDebug = HULL.debug.join(" / ");
-    el.vwNote.textContent = "已按三视图重建 " + items.length + " 个零件，用时 " + ms + " ms。" + (HULL.debug[3] || "");
+    el.vwNote.textContent = "已按三视图重建 " + items.length + " 个零件，用时 " + ms + " ms。" + (HULL.debug[4] || "");
   } catch (err) {
     if (version !== loadVersion) return;
     console.error(err);
@@ -2070,6 +2086,10 @@ function setViewSlot(kind, file) {
   tag.textContent = file ? "✓" : "未选";
   if (HULL.views.front && HULL.views.side && HULL.views.top) rebuildFromViews();
 }
+
+document.getElementById("vwInputMode").addEventListener("change", () => {
+  if (HULL.views.front && HULL.views.side && HULL.views.top) rebuildFromViews();
+});
 
 [["front", el.vwFront], ["side", el.vwSide], ["top", el.vwTop]].forEach(([kind, btn]) => {
   btn.addEventListener("click", () => {

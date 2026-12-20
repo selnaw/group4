@@ -18,6 +18,7 @@
 - 包含 v6 的 OBJ 导入、按现有网格分组或几何连通块拆分、导入模型重新取景，以及原有交互、三视图重建和实验功能。
 - OBJ 样例见 `test_furniture/`；原始上传包见 `archives/cartoon_line_viewer_import_v6.zip`。原包为历史快照，运行时请使用仓库根目录的页面。
 - 导入与整合范围、已知限制见 [OBJ 导入说明](docs/OBJ_Import_Integration.md)。
+- 黑白封闭三视图请选择“封闭线稿（填充内部）”，避免线条内部被当作背景而生成空架子；有真实孔洞的剪影继续使用默认色块模式。示例见 `test_images/3view_outline/`，步骤见 [三视图说明](docs/F21_三视图重建说明.md)。
 
 ## 一、项目简介
 
